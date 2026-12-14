@@ -2456,7 +2456,7 @@ function patIdx(sch, mode, g, dk){
 }
 const patFor = (mode, g, dk, sch = SCHED) => { const md = sch.modes[mode] || sch.modes.normal; const i = patIdx(sch, mode, g, dk); return i < 0 ? null : md.pats[i]; };
 const myGrade = () => String(SCHED.myGrade || ((((SCHED.modes.normal || {}).pats || [])[0] || {}).grades || [])[0] || "");
-const gradeOf = c => { const g = String((c && c.cls) || "").trim().match(/^([1-6])\s*[-－ー年]/); return g ? g[1] : myGrade(); };
+const gradeOf = c => { const g = String((c && c.cls) || "").trim().replace(/[０-９]/g, x => String.fromCharCode(x.charCodeAt(0) - 65248)).match(/^([1-6])\s*(?:[-－ー‐年]|$)/); return g ? g[1] : myGrade(); };
 function asM(mode, p, dk){
   const md = SCHED.modes[mode] || SCHED.modes.normal || {}; p = p || {};
   return {label:md.label || SMODE_JP[mode] || "", name:p.name || "", dismiss:p.dismiss || "", low:p.periods || [], upper:p.periods || [], blocks:p.blocks || [],
@@ -3646,7 +3646,7 @@ function vTTAlt(k){
       <p class="hint" style="margin:0 0 12px">他学年のクラス、専科の先生の時間割、後期の時間割など、よく見るものを1つ入れておけます。ボタンで切りかえるだけで、あなたの時間割は変わりません。</p>
       <div class="field"><label>名前（ボタンに出ます）</label><input class="input" data-alt-newname maxlength="8" placeholder="例：4-2"></div>
       <div class="btns"><button class="btn primary" data-alt-new="empty">${ico("plus")} 空から作る</button><button class="btn" data-alt-new="class">クラスの時間割から</button><button class="btn" data-alt-new="me">個人の時間割から</button></div></div>`;
-  const G = ttAltGrid(k), n = Math.max(NP(), ...DAYKEYS.map(dk => (G[dk] || []).length));
+  const G = ttAltGrid(k), n = Math.max(k === "class" ? Math.max(1, OFFICIAL.normal.low.length) : NP(), ...DAYKEYS.map(dk => (G[dk] || []).length));
   const mine = {}; DAYKEYS.forEach(dk => { mine[dk] = (tt().grid[dk] || []).map(x => x && x.subject && !x.cls && x.kind !== "meeting" ? x.subject : ""); });
   const head = `<tr><th></th>${ds.map((s, i) => { const m = dayMode(s); return `<th class="${s===t?'today':''}">${["月","火","水","木","金"][i]}<small class="num">${md(s).replace(/\(.\)/,'')}</small>${m!=="normal"?`<span class="chip mini ${m==='short'?'warn':''}">${OFFICIAL[m].label}</span>`:''}</th>`; }).join("")}</tr>`;
   const rows = Array.from({length:n}, (_, i) => i).map(pi => `<tr><td class="pn"><b>${pi+1}</b><small>${((N[pi] || {}).start) || ""}</small></td>${DAYKEYS.map((dk, di) => {
@@ -3667,14 +3667,14 @@ function vTT(){
   const G = tt(), t = todayS(), st = currentState(), N = OFFICIAL.normal.low;
   const ds = weekDates(ui.week);
   const head = `<tr><th></th>${ds.map((s,i) => { const m = dayMode(s); return `<th class="${s===t?'today':''}">${["月","火","水","木","金"][i]}<small class="num">${md(s).replace(/\(.\)/,'')}</small>${m!=="normal"?`<span class="chip mini ${m==='short'?'warn':''}">${OFFICIAL[m].label}</span>`:''}</th>`; }).join("")}</tr>`;
-  const rows = Array.from({length:NP()}, (_, i) => i).map(pi => `<tr><td class="pn"><b>${pi+1}</b><small>${((N[pi] || OFFICIAL.normal.upper[pi] || {}).start) || ""}</small></td>${DAYKEYS.map((dk, di) => {
+  const rows = Array.from({length:NP()}, (_, i) => i).map(pi => `<tr><td class="pn"><b>${pi+1}</b><small>${rowStart(pi)}</small></td>${DAYKEYS.map((dk, di) => {
       const s = ds[di], base = (G.grid[dk]||[])[pi] || {}, o = ((getOv(s)||{}).cells||{})[pi];
       const c = o && !o.cancel ? o : base, cancelled = !!(o && o.cancel);
       const k = cancelled ? "free" : cellKind(c), isToday = s === t;
       const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1;
-      const off = cancelled || !OFF(s).forGrade(gradeOf(c))[pi];
+      const ct = OFF(s).forGrade(gradeOf(c))[pi], off = cancelled || !ct, ctS = ct && c.cls && ct.start !== rowStart(pi) ? " " + ct.start : "";
       return `<td><button class="cell ${k} ${isToday?'todaycol':''} ${isNow?'now':''} ${off?'off':''} ${o?'changed':''}" data-tcell="${s}:${pi}:${dk}" aria-label="${md(s)} ${pi+1}時間目 ${esc(cancelled ? 'なし' : cellText(c))}">
-        <b>${cancelled ? 'なし' : (k==='free' ? '' : esc(c.subject))}</b>${!cancelled && c.cls ? `<small>${esc(c.cls)}</small>` : ''}</button></td>`; }).join("")}</tr>`).join("");
+        <b>${cancelled ? 'なし' : (k==='free' ? '' : esc(c.subject))}</b>${!cancelled && c.cls ? `<small>${esc(c.cls)}${ctS}</small>` : ''}</button></td>`; }).join("")}</tr>`).join("");
   const counts = {joho:0, class:0, meeting:0, free:0};
   DAYKEYS.forEach(dk => (G.grid[dk]||[]).forEach(c => counts[cellKind(c)]++));
   const nChanged = ds.reduce((a,s) => a + Object.keys(((getOv(s)||{}).cells)||{}).length + (((getOv(s)||{}).extra)||[]).length, 0);
@@ -3870,7 +3870,7 @@ const MB = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).t
 /* ================= 更新履歴 (newest at the top) ================= */
 const CHANGELOG = [
  {day:"12月14日", sub:"月曜日・学年と曜日の日", list:[
-  {v:"アプリ内", t:"朝", big:1, newest:1, h:"時程を、学年と曜日ごとに", lead:"4年の水曜は5時間目が12:55から、が自動で。", it:[["n","はじめから「2026年度 学校の時程」。通常・短縮・朝会が、1・2年／3年／4年／5・6年、水曜日の時程まで入っている（「授業時間」のひな形からいつでも戻せる）"],["n","時程ごとに「使う学年」「使う曜日」を選べる。学年×曜日の表で、どれが使われるかひと目でわかる"],["n","時間割でクラスに「4-2」と入れたコマは、その学年・その曜日の時刻になる"],["i","教室モニターも曜日ごとの時程で動く。時程表とCSVも学年・曜日つきに"]]}]},
+  {v:"アプリ内", t:"朝", big:1, newest:1, h:"時程を、学年と曜日ごとに", lead:"4年の水曜は5時間目が12:55から、が自動で。", it:[["n","はじめから「2026年度 学校の時程」。通常・短縮・朝会が、1・2年／3年／4年／5・6年、水曜日の時程まで入っている（「授業時間」のひな形からいつでも戻せる）"],["n","時程ごとに「使う学年」「使う曜日」を選べる。学年×曜日の表で、どれが使われるかひと目でわかる"],["n","時間割でクラスに「4-2」と入れたコマは、その学年・その曜日の時刻になる。自分のクラスにない6時間目も、時間割に行がある"],["i","教室モニターも曜日ごとの時程で動く。時程表とCSVも学年・曜日つきに"]]}]},
  {day:"11月7日", sub:"土曜日・QRでつながる日", list:[
   {v:"アプリ内", t:"朝", big:1, h:"QRコードで教室の大画面", lead:"教室の機械のカメラで読むだけ。", it:[["n","教室用リンクを作ると、QRコードが出る。タップすると画面いっぱいに大きくなる。リンクのコピー・送る・ラズパイ用のコマンドも同じ画面に"],["n","教室の画面に「先生からのメッセージ」の枠。スマホから送ると1分ほどで出る。ないときは「いまは ありません」"],["i","残り時間は、どの時間でも「○分」とバーで出る"]]}]},
  {day:"11月6日", sub:"金曜日・教室とつながる日", list:[
@@ -5576,7 +5576,7 @@ function cellForm(dk, pi){
       <div class="seg" role="group" aria-label="種類">${[["class","授業"],["meeting","会議"],["free","空き"]].map(([k,l]) => `<button type="button" data-kind="${k}" aria-pressed="${(c.subject?(c.kind||'class'):'free')===k}">${l}</button>`).join("")}</div>
       <input type="hidden" name="kind" value="${c.subject?(c.kind||'class'):'free'}">
       <div class="field"><label for="c-sub">教科・会議名</label><input id="c-sub" name="subject" value="${esc(c.subject)}" list="sublist" autofocus><datalist id="sublist">${["国語","算数","生活","音楽","図画工作","体育","道徳","学級活動","情報探究","ICT部会","教科主任会","教科部会"].map(s=>`<option value="${s}">`).join("")}</datalist></div>
-      <div class="field"><label for="c-cls">クラス</label><input id="c-cls" name="cls" value="${esc(c.cls)}" placeholder="例：4-2（自分の1年のクラスなら空欄）"></div>
+      <div class="field"><label for="c-cls">クラス</label><input id="c-cls" name="cls" value="${esc(c.cls)}" placeholder="例：4-2（自分のクラスなら空欄）"><small class="hint" style="display:block;margin-top:4px">ほかの学年のクラスを入れると、その学年・その曜日の時刻になります。曜日で時刻がちがう学年でも、自動で合わせます。</small></div>
       <div class="btns"><button class="btn primary" type="submit">保存</button></div></form>`);
 }
 function periodsForm(){
@@ -5600,7 +5600,7 @@ function progressPane(key){
     ${lp && lp.next ? `<div class="card" style="box-shadow:none;background:var(--accent-soft);margin-bottom:14px"><b style="color:var(--accent);font-size:12.5px">前回決めた次にやること</b><div style="margin-top:2px">${esc(lp.next)}</div></div>` : ''}
     <form data-form="progress" data-sub="${esc(sub)}" data-cls="${esc(cls)}">
       ${isNew ? `<div class="frow"><div class="field"><label for="g-sub">教科</label><input id="g-sub" name="subject" required list="psublist" autofocus placeholder="例：算数"><datalist id="psublist">${["国語","算数","生活","音楽","図画工作","体育","道徳","情報探究"].map(x=>`<option value="${x}">`).join("")}</datalist></div>
-        <div class="field"><label for="g-cls">クラス</label><input id="g-cls" name="cls" placeholder="自分の1年なら空欄"></div></div>` : ''}
+        <div class="field"><label for="g-cls">クラス</label><input id="g-cls" name="cls" placeholder="自分のクラスなら空欄"></div></div>` : ''}
       <div class="field"><label for="g-unit">単元</label><input id="g-unit" name="unit" list="unitlist" value="${esc(lp ? lp.unit : "")}" placeholder="例：くじらぐも"><datalist id="unitlist">${units.map(u => `<option value="${esc(u)}">`).join("")}</datalist></div>
       <div class="frow"><div class="field"><label for="g-les">第何時</label><input id="g-les" type="number" min="1" name="lesson" value="${lp && lp.lesson ? +lp.lesson + 1 : 1}"></div>
         <div class="field"><label for="g-page">教科書ページ</label><input id="g-page" name="page" inputmode="numeric" value="" placeholder="${lp && lp.page ? '前回 p.' + esc(lp.page) : '任意'}"></div></div>
@@ -5974,7 +5974,7 @@ async function runAskAI_unused(text){
 - task: やること・提出物・締め切り。{"type":"task","title","due":"YYYY-MM-DD か 空","priority":"high|mid|low","area":"${AREAS.join("|")}|空","note"}
 - event: 校外・研修・出張・個人の予定など、カレンダーに入れる出来事。{"type":"event","title","date","time":"HH:MM か 空","endTime","place","kind":"${EKINDS.join("|")}"}
 - extra: 校内の打ち合わせ・会議・来客・放課後の予定など、その日の日程に差し込むもの。{"type":"extra","date","title","period":数字かnull,"start":"HH:MM","end":"HH:MM","kind":"${XKINDS.join("|")}"}
-- change: 特定の日の○時間目の授業が変わる・なくなる（補教、自習、入れ替え）。{"type":"change","date","period":1-5,"subject","cls":"例 2-1、自分の1年なら空","cancel":true/false,"note"}
+- change: 特定の日の○時間目の授業が変わる・なくなる（補教、自習、入れ替え）。{"type":"change","date","period":1-${NP()},"subject","cls":"例 2-1、自分の1年なら空","cancel":true/false,"note"}
 - progress: 授業がどこまで進んだか。{"type":"progress","subject","cls","unit","lesson":数字かnull,"page","done","next","prep":["次回の準備物"],"date"}
 - memo: どれにも当てはまらないもの。{"type":"memo","text"}
 相対的な日付（明日、来週月曜、金曜まで）は今日から計算して YYYY-MM-DD にする。分からない項目は空文字。
@@ -6840,7 +6840,10 @@ const concierge = (() => {
 const DAYJP = ["月","火","水","木","金"];
 const MODEJP = {normal:"通常", short:"短縮", assembly:"朝会"};
 const upperGrades = () => { const u = SCHOOL && SCHOOL.upperGrades; return Array.isArray(u) ? u.map(String) : ["3","4","5","6"]; };
-const NP = () => Math.max(1, (OFFICIAL.normal && OFFICIAL.normal.low || []).length, ...DAYKEYS.map(dk => (tt().grid[dk] || []).length));
+const PMAX = () => Math.max(0, ...Object.values(SCHED.modes || {}).flatMap(md => (md.pats || []).map(P => (P.periods || []).length)));
+const NP = () => Math.max(1, PMAX(), (OFFICIAL.normal && OFFICIAL.normal.low || []).length, ...DAYKEYS.map(dk => (tt().grid[dk] || []).length));
+/* a row's start time: my grade's, else the first grade that has that period */
+const rowStart = pi => ((OFFICIAL.normal.low[pi] || ((SCHED.modes.normal || {}).pats || []).map(P => (P.periods || [])[pi]).find(Boolean) || {}).start) || "";
 const clone = o => JSON.parse(JSON.stringify(o));
 const HM = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const normHM = s => { s = String(s || "").trim().replace(/[：]/g, ":").replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)); const m = s.match(/^(\d{1,2})[:時](\d{2})/); return m ? `${pad(+m[1])}:${m[2]}` : (/^\d{3,4}$/.test(s) ? `${pad(+s.slice(0, -2))}:${s.slice(-2)}` : ""); };
