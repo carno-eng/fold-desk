@@ -2354,7 +2354,10 @@ function render(){
   const ok = paired() && syncState !== "auth";
   document.body.classList.toggle("unpaired", !ok);
   if(!ok){ v.innerHTML = setupView(); return; }
-  const html = `<div class="navbar" aria-hidden="true"><b>${TITLES[view] || ""}</b></div>` + ({today:vToday, timetable:vTT, tasks:vTasks, events:vEvents, people:vPeople, memo:vMemo, docs:vDocs, timer:vTimer}[view] || vToday)() + (DEMO() ? demoBand() : "") + (view === "today" && ui.bkNudge ? `<div class="bk-nudge"><span>${ico("dl")}</span><span class="t"><b>資料と写真のバックアップ</b><small>30日以上書き出していません。機種変更などで消えないように、ときどき書き出しておきましょう</small></span><span class="acts"><button class="chip" data-bk-later>あとで</button><button class="chip accent" data-act="backup">書き出す</button></span></div>` : "") + `<div class="cc-sp" aria-hidden="true"></div>`;
+  let html;
+  /* a broken screen shows what went wrong (with a way back) instead of going blank */
+  try { html = `<div class="navbar" aria-hidden="true"><b>${TITLES[view] || ""}</b></div>` + ({today:vToday, timetable:vTT, tasks:vTasks, events:vEvents, people:vPeople, memo:vMemo, docs:vDocs, timer:vTimer}[view] || vToday)() + (DEMO() ? demoBand() : "") + (view === "today" && ui.bkNudge ? `<div class="bk-nudge"><span>${ico("dl")}</span><span class="t"><b>資料と写真のバックアップ</b><small>30日以上書き出していません。機種変更などで消えないように、ときどき書き出しておきましょう</small></span><span class="acts"><button class="chip" data-bk-later>あとで</button><button class="chip accent" data-act="backup">書き出す</button></span></div>` : "") + `<div class="cc-sp" aria-hidden="true"></div>`; }
+  catch(err){ console.error(err); html = `<div class="page-h"><h1>${esc(TITLES[view] || "")}</h1></div><div class="card"><h3>この画面を表示できませんでした</h3><p class="hint">アプリの不具合です。下の文字をスクリーンショットで送ってもらえると、すぐ直せます。</p><pre style="white-space:pre-wrap;font-size:12px;background:var(--surface-2);padding:10px;border-radius:10px">${esc(String(err && err.stack || err).slice(0, 600))}</pre><div class="btns"><button class="btn primary" onclick="location.reload()">再読み込み</button></div></div>`; lastView = null; }
   if(changed || !v.firstChild) v.innerHTML = html; else morphInto(v, html);
   if(changed){ v.classList.remove("enter"); void v.offsetWidth; v.classList.add("enter"); render.at = performance.now(); }
   else if(performance.now() - (render.at||0) > 700) v.classList.remove("enter");
