@@ -312,6 +312,7 @@ table.tt{width:100%;border-collapse:separate;border-spacing:6px;min-width:520px}
 .tt th small{display:block;font-size:11px;font-weight:600}
 .tt th .chip.mini{margin:2px 0 0}
 .tt td.pn{width:62px;text-align:center;vertical-align:middle}
+.tt.pmx{min-width:0;width:100%;table-layout:fixed}.tt.pmx td.pn{width:44px}.tt.pmx td.pn b{font-size:13px}.tt.pmx .cell{min-height:0;height:30px;padding:0;place-items:center;justify-content:center;text-align:center}.tt.pmx .cell b{font-size:13px}
 .tt td.pn b{font-family:var(--f-num);font-size:21px;font-weight:800;display:block;line-height:1}
 .tt td.pn small{font-family:var(--f-num);font-size:10.5px;color:var(--muted);font-weight:600}
 .cell{position:relative;width:100%;min-height:64px;border-radius:16px;padding:8px 9px 7px;text-align:left;display:flex;flex-direction:column;justify-content:center;background:var(--surface-2)}
@@ -2425,19 +2426,69 @@ const OFFICIAL_DEFAULT = {
     upper:[TM("09:05","09:50"),TM("10:00","10:45"),TM("10:55","11:40"),TM("11:45","12:30"),TM("13:30","14:15"),TM("14:25","15:10")],
     blocks:[{label:"朝の会",...TM("08:30","08:40")},{label:"朝会",...TM("08:45","09:05")},{label:"給食・昼休み",...TM("12:30","13:30")}] }
 };
-const OFF_DEF = {label:"休み", dismiss:"", low:[], upper:[], blocks:[]};
-let OFFICIAL = {...OFFICIAL_DEFAULT, off:OFF_DEF}, SCHOOL = null;
+const OFF_DEF = {label:"休み", dismiss:"", low:[], upper:[], blocks:[], forGrade:() => []};
+/* 時程 v2: each mode (通常・短縮・朝会) holds patterns. A pattern says which grades and weekdays it is for
+   (empty = all); the most specific match wins: grade+weekday > grade > weekday > all. */
+const SMODE_JP = {normal:"通常", short:"短縮", assembly:"朝会"};
+const cp = o => JSON.parse(JSON.stringify(o));
+function schedFromLegacy(off, ug){
+  const modes = {};
+  ["normal","short","assembly"].forEach(m => { const M = off && off[m]; if(!M) return;
+    const low = M.low || [], up = M.upper || [];
+    const pats = [{name:"基本", grades:[], days:[], periods:cp(low), blocks:cp(M.blocks || []), dismiss:M.dismiss || ""}];
+    if(up.length && up.some((t, i) => JSON.stringify(t || null) !== JSON.stringify(low[i] || null)))
+      pats.push({name:"高学年", grades:(ug || ["3","4","5","6"]).map(String), days:[], periods:cp(up), blocks:cp(M.blocks || []), dismiss:M.dismiss || ""});
+    modes[m] = {label:M.label || SMODE_JP[m], pats}; });
+  return {v:2, myGrade:"", modes};
+}
+/* the school's 2026年度 schedule is the starting point; an older saved schedule is kept only if it was changed by hand */
+const SCHED_DEFAULT = () => ({v:2, myGrade:"", modes:schoolPreset2026()});
+let SCHED = SCHED_DEFAULT();
+const offKey = off => JSON.stringify(["normal","short","assembly"].map(m => { const M = (off || {})[m] || {}, t = x => x ? [x.start, x.end] : null;
+  return [M.dismiss || "", (M.low || []).map(t), (M.upper || []).map(t), (M.blocks || []).map(b => [b.label, b.start, b.end])]; }));
+function patIdx(sch, mode, g, dk){
+  const md = sch.modes[mode] || sch.modes.normal, L = (md && md.pats) || []; g = String(g || "");
+  let best = -1, bs = -1;
+  L.forEach((p, i) => { const gs = p.grades || [], ds = p.days || [];
+    if(gs.length && !gs.includes(g)) return; if(ds.length && !ds.includes(dk)) return;
+    const sc = (gs.length ? 2 : 0) + (ds.length ? 1 : 0); if(sc > bs){ bs = sc; best = i; } });
+  return best < 0 ? (L.length ? 0 : -1) : best;
+}
+const patFor = (mode, g, dk, sch = SCHED) => { const md = sch.modes[mode] || sch.modes.normal; const i = patIdx(sch, mode, g, dk); return i < 0 ? null : md.pats[i]; };
+const myGrade = () => String(SCHED.myGrade || ((((SCHED.modes.normal || {}).pats || [])[0] || {}).grades || [])[0] || "");
+const gradeOf = c => { const g = String((c && c.cls) || "").trim().match(/^([1-6])\s*[-－ー年]/); return g ? g[1] : myGrade(); };
+function asM(mode, p, dk){
+  const md = SCHED.modes[mode] || SCHED.modes.normal || {}; p = p || {};
+  return {label:md.label || SMODE_JP[mode] || "", name:p.name || "", dismiss:p.dismiss || "", low:p.periods || [], upper:p.periods || [], blocks:p.blocks || [],
+    forGrade:g => ((patFor(mode, g, dk) || {}).periods) || []};
+}
+/* the schedule of one day: for my class's grade, on that weekday, in that day's mode */
+function OFF(dateS, mode){
+  mode = mode || dayMode(dateS); if(mode === "off") return OFF_DEF;
+  const dk = DAYKEYS[parse(dateS).getDay() - 1] || "mon";
+  return asM(mode, patFor(mode, myGrade(), dk), dk);
+}
+function buildOfficial(){
+  const o = {}; ["normal","short","assembly"].forEach(m => { if(SCHED.modes[m]) o[m] = asM(m, patFor(m, myGrade(), "mon"), "mon"); });
+  if(!o.normal) o.normal = asM("normal", null, "mon");
+  if(!o.short) o.short = {...o.normal, label:"短縮"}; if(!o.assembly) o.assembly = {...o.normal, label:"朝会"};
+  return {...o, off:OFF_DEF};
+}
+let OFFICIAL = null, SCHOOL = null;
 function applySchool(c){
   SCHOOL = c || null;
-  OFFICIAL = {...(c && c.official && c.official.normal ? c.official : OFFICIAL_DEFAULT), off:OFF_DEF};
+  SCHED = c && c.sched && c.sched.v === 2 && c.sched.modes && c.sched.modes.normal ? c.sched
+    : c && c.official && c.official.normal && offKey(c.official) !== offKey(OFFICIAL_DEFAULT) ? schedFromLegacy(c.official, Array.isArray(c.upperGrades) ? c.upperGrades : null)
+    : SCHED_DEFAULT();
+  OFFICIAL = buildOfficial();
   AREAS = c && Array.isArray(c.areas) && c.areas.length ? c.areas : AREAS_DEFAULT;
   EKINDS = c && Array.isArray(c.ekinds) && c.ekinds.length ? c.ekinds : EKINDS_DEFAULT;
 }
+OFFICIAL = buildOfficial();
 const MODES = ["normal","short","assembly"];
 const DAY_MODES = [...MODES, "off"];
 /* an all-day event of kind 休み (holiday, school closure, substitute day off) means no classes */
 const holidayOf = s => evAll().find(e => e.date === s && !e.time && e.kind === "休み") || null;
-const bandOf = c => { const g = String((c && c.cls) || "").match(/^([0-9])-/); return g && upperGrades().includes(g[1]) ? "upper" : "low"; };
 /* an all-day (or early-morning) event whose name contains a schedule's name, e.g. 「短縮日課」「児童朝会」, switches that day automatically.
    A choice made by hand for the day always wins. */
 const reEsc = x => String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2458,13 +2509,13 @@ const plusMin = (t, m) => { const x = mins(t) + m; return `${pad(Math.floor(x/60
 const evEnd = e => e.endTime && mins(e.endTime) > mins(e.time) ? e.endTime : plusMin(e.time, 60);
 function dayItems(dateS){
   const wd = parse(dateS).getDay(), weekday = wd >= 1 && wd <= 5;
-  const M = OFFICIAL[dayMode(dateS)], ov = getOv(dateS) || {}, items = [];
+  const M = OFF(dateS), ov = getOv(dateS) || {}, items = [];
   if(weekday){
     const row = tt().grid[DAYKEYS[wd-1]] || [];
     for(let i = 0, np = NP(); i < np; i++){
       const o = ov.cells && ov.cells[i], base = row[i] || {};
       const cell = o && !o.cancel ? o : base;
-      const t = M[bandOf(cell)][i] || (o && !o.cancel ? (M.low[i] || M.upper[i]) : null);
+      const t = M.forGrade(gradeOf(cell))[i] || (o && !o.cancel ? M.low[i] : null);
       if(!t) continue;
       items.push({type:"period", n:i+1, cell, base, ...t, changed:!!o, cancelled:!!(o && o.cancel)});
     }
@@ -2472,7 +2523,7 @@ function dayItems(dateS){
   }
   (ov.extra || []).forEach((x, idx) => {
     let st = x.start, en = x.end;
-    if(x.period){ const t = M.low[x.period-1] || M.upper[x.period-1]; if(t){ st = t.start; en = t.end; } }
+    if(x.period){ const t = M.low[x.period-1]; if(t){ st = t.start; en = t.end; } }
     if(st) items.push({type:"extra", idx, label:x.title, kind:x.kind, note:x.note, start:st, end: en && mins(en) > mins(st) ? en : plusMin(st, 30)});
   });
   S.events.filter(e => e.date === dateS && e.time).forEach(e => items.push({type:"event", id:e.id, label:e.title, kind:e.kind, scope:evScope(e), start:e.time, end:evEnd(e)}));
@@ -3259,7 +3310,7 @@ const pomo = (() => {
 })();
 function heroMood(){
   const st = currentState(), d = new Date(), m = d.getHours() * 60 + d.getMinutes(), sec = m * 60 + d.getSeconds();
-  const t = todayS(), dis = isWeekday(t) && OFFICIAL[dayMode(t)] ? mins(OFFICIAL[dayMode(t)].dismiss) : 15 * 60;
+  const t = todayS(), dis = isWeekday(t) ? mins(OFF(t).dismiss) || 15 * 60 : 15 * 60;
   const sky = m >= 18 * 60 + 30 || m < 5 * 60 ? "night" : (m >= dis && m >= 15 * 60) || m >= 17 * 60 ? "evening" : m < 8 * 60 + 15 ? "morning" : "";
   if(st.cur && st.cur.type !== "block"){ const l = mins(st.cur.end) * 60 - sec; return {cls:[l <= 60 ? "last" : l <= 300 ? "soon" : "", sky].filter(Boolean).join(" "), note:l <= 60 ? "もうすぐ終わり" : l <= 300 ? "あと5分" : ""}; }
   if(st.cur || (st.before && st.started)) return {cls:["brk", sky].filter(Boolean).join(" "), note:"休み時間"};
@@ -3382,7 +3433,7 @@ function behind(sub, cls){
 const splitPrep = x => String(x||"").split(/[、,，\n]/).map(y => y.trim()).filter(Boolean);
 const prepOpen = lp => lp ? (lp.prep||[]).map((t, i) => ({t, i})).filter(o => !(lp.prepDone||[]).includes(o.i)) : [];
 function nextSchoolDay(s){ let d = addDays(s, 1); while(!isWeekday(d)) d = addDays(d, 1); return d; }
-function prepTarget(){ const t = todayS(); return isWeekday(t) && nowMin() < mins(OFFICIAL[dayMode(t)].dismiss) ? t : nextSchoolDay(t); }
+function prepTarget(){ const t = todayS(); return isWeekday(t) && nowMin() < mins(OFF(t).dismiss) ? t : nextSchoolDay(t); }
 function prepFor(dateS){
   const seen = new Set(), out = [];
   (dayItems(dateS) || []).filter(x => x.type === "period" && !x.cancelled && cellKind(x.cell) !== "free" && x.cell.kind !== "meeting").forEach(x => {
@@ -3431,7 +3482,7 @@ const srcLink = x => x.url && MAILURL.test(x.url) ? `<a class="chip" href="${esc
 const XKINDS = ["会議","補教","行事","来客","放課後","その他"];
 function dayCard(dateS){
   const t = todayS(), isT = dateS === t, items = dayItems(dateS) || [], st = isT ? currentState() : {};
-  const mode = dayMode(dateS), M = OFFICIAL[mode], ov = getOv(dateS), wk = isWeekday(dateS);
+  const mode = dayMode(dateS), M = OFF(dateS, mode), ov = getOv(dateS), wk = isWeekday(dateS);
   const dis = wk ? mins(M.dismiss) : 0;
   const freeTasks = isT ? openTasks().slice(0,2) : [];
   const title = isT ? "今日の日程" : `${md(dateS)}の日程`;
@@ -3600,7 +3651,7 @@ function vTTAlt(k){
   const head = `<tr><th></th>${ds.map((s, i) => { const m = dayMode(s); return `<th class="${s===t?'today':''}">${["月","火","水","木","金"][i]}<small class="num">${md(s).replace(/\(.\)/,'')}</small>${m!=="normal"?`<span class="chip mini ${m==='short'?'warn':''}">${OFFICIAL[m].label}</span>`:''}</th>`; }).join("")}</tr>`;
   const rows = Array.from({length:n}, (_, i) => i).map(pi => `<tr><td class="pn"><b>${pi+1}</b><small>${((N[pi] || {}).start) || ""}</small></td>${DAYKEYS.map((dk, di) => {
       const sd = ds[di], sub = (G[dk] || [])[pi] || "", kd = !sub ? "free" : JOHO.test(sub) ? "joho" : "class", isToday = sd === t;
-      const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1, off = !(OFFICIAL[dayMode(sd)].low || [])[pi];
+      const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1, off = !(OFF(sd).low || [])[pi];
       const me = k === "class" && sub && mine[dk][pi] === sub;
       return `<td><button class="cell ${kd} ${isToday?'todaycol':''} ${isNow?'now':''} ${off?'off':''}" data-acell="${dk}:${pi}" aria-label="${["月","火","水","木","金"][di]}曜 ${pi+1}時間目 ${esc(sub || "空き")}"><b>${esc(sub)}</b>${me ? `<small>自分</small>` : ""}</button></td>`; }).join("")}</tr>`).join("");
   const empty = DAYKEYS.every(dk => !(G[dk] || []).some(Boolean));
@@ -3621,7 +3672,7 @@ function vTT(){
       const c = o && !o.cancel ? o : base, cancelled = !!(o && o.cancel);
       const k = cancelled ? "free" : cellKind(c), isToday = s === t;
       const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1;
-      const off = cancelled || !OFFICIAL[dayMode(s)][bandOf(c)][pi];
+      const off = cancelled || !OFF(s).forGrade(gradeOf(c))[pi];
       return `<td><button class="cell ${k} ${isToday?'todaycol':''} ${isNow?'now':''} ${off?'off':''} ${o?'changed':''}" data-tcell="${s}:${pi}:${dk}" aria-label="${md(s)} ${pi+1}時間目 ${esc(cancelled ? 'なし' : cellText(c))}">
         <b>${cancelled ? 'なし' : (k==='free' ? '' : esc(c.subject))}</b>${!cancelled && c.cls ? `<small>${esc(c.cls)}</small>` : ''}</button></td>`; }).join("")}</tr>`).join("");
   const counts = {joho:0, class:0, meeting:0, free:0};
@@ -3818,8 +3869,10 @@ const MB = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).t
 
 /* ================= 更新履歴 (newest at the top) ================= */
 const CHANGELOG = [
+ {day:"12月14日", sub:"月曜日・学年と曜日の日", list:[
+  {v:"アプリ内", t:"朝", big:1, newest:1, h:"時程を、学年と曜日ごとに", lead:"4年の水曜は5時間目が12:55から、が自動で。", it:[["n","はじめから「2026年度 学校の時程」。通常・短縮・朝会が、1・2年／3年／4年／5・6年、水曜日の時程まで入っている（「授業時間」のひな形からいつでも戻せる）"],["n","時程ごとに「使う学年」「使う曜日」を選べる。学年×曜日の表で、どれが使われるかひと目でわかる"],["n","時間割でクラスに「4-2」と入れたコマは、その学年・その曜日の時刻になる"],["i","教室モニターも曜日ごとの時程で動く。時程表とCSVも学年・曜日つきに"]]}]},
  {day:"11月7日", sub:"土曜日・QRでつながる日", list:[
-  {v:"アプリ内", t:"朝", big:1, newest:1, h:"QRコードで教室の大画面", lead:"教室の機械のカメラで読むだけ。", it:[["n","教室用リンクを作ると、QRコードが出る。タップすると画面いっぱいに大きくなる。リンクのコピー・送る・ラズパイ用のコマンドも同じ画面に"],["n","教室の画面に「先生からのメッセージ」の枠。スマホから送ると1分ほどで出る。ないときは「いまは ありません」"],["i","残り時間は、どの時間でも「○分」とバーで出る"]]}]},
+  {v:"アプリ内", t:"朝", big:1, h:"QRコードで教室の大画面", lead:"教室の機械のカメラで読むだけ。", it:[["n","教室用リンクを作ると、QRコードが出る。タップすると画面いっぱいに大きくなる。リンクのコピー・送る・ラズパイ用のコマンドも同じ画面に"],["n","教室の画面に「先生からのメッセージ」の枠。スマホから送ると1分ほどで出る。ないときは「いまは ありません」"],["i","残り時間は、どの時間でも「○分」とバーで出る"]]}]},
  {day:"11月6日", sub:"金曜日・教室とつながる日", list:[
   {v:"アプリ内", t:"昼", big:1, h:"時間割を切りかえ", lead:"「個人」「クラス」「もう1つ」を、ボタンひとつで。", it:[["n","時間割タブの上のボタンで、自分の時間割・クラスの時間割・好きな時間割（他学年など）を切りかえられる。はじめは、いつも「個人」"],["n","「クラス」の時間割が、そのまま教室のモニターに出る。あなたが受け持つ授業には「自分」の印"],["i","コマをタップすると、その曜日をまとめて直せる"]]},
   {v:"アプリ内", t:"朝", big:1, h:"教室モニターが、いつも同じリンクに", lead:"ラズパイで1回開けば、もうリンクを送り直さなくていい。", it:[["n","スマホで「教室に出す」と、「きょうの たいいくは グラウンドです」のようなお知らせが、教室の画面の上に大きく出る。今日いっぱい・時刻まで・あした一日・消すまで、から選べる"],["n","クラスの時間割を、自分の時間割とは別に持てる。専科の授業も入れておけば、教室の画面に出る"],["i","時間割やお知らせを変えると、1分ほどで教室の画面も変わる。つながらないときは、最後の内容を出し続ける"],["i","教室のパソコンが持つのは、教室の画面だけを読む別の鍵。外に出たら、スマホから作り直せる"]]}]},
@@ -4257,13 +4310,13 @@ async function clsDecode(s0){
 }
 let CLS = null, clsPreview = false;
 const KANA = {"国語":"こくご","算数":"さんすう","生活":"せいかつ","音楽":"おんがく","図画工作":"ずがこうさく","図工":"ずこう","体育":"たいいく","道徳":"どうとく","学級活動":"がっきゅうかつどう","学活":"がっかつ","特別活動":"とくべつかつどう","英語":"えいご","外国語":"がいこくご","外国語活動":"がいこくごかつどう","情報探究":"じょうほうたんきゅう","総合":"そうごう","理科":"りか","社会":"しゃかい","書写":"しょしゃ","家庭":"かてい","図書":"としょ",
-  "朝の会":"あさのかい","帰りの会":"かえりのかい","中休み":"なかやすみ","昼休み":"ひるやすみ","給食":"きゅうしょく","給食・昼休み":"きゅうしょく・ひるやすみ","清掃":"そうじ","掃除":"そうじ","整理整頓・清掃":"せいり・そうじ","掃除・支度":"そうじ・したく","朝会":"ちょうかい","休み":"やすみ"};
+  "朝の会":"あさのかい","帰りの会":"かえりのかい","中休み":"なかやすみ","昼休み":"ひるやすみ","給食":"きゅうしょく","給食・昼休み":"きゅうしょく・ひるやすみ","清掃":"そうじ","掃除":"そうじ","整理整頓・清掃":"せいり・そうじ","掃除・支度":"そうじ・したく","朝会":"ちょうかい","休み":"やすみ","朝のHR":"あさのホームルーム","帰りのHR":"かえりのホームルーム","弁当・昼休み":"べんとう・ひるやすみ","クラブ活動":"クラブかつどう","朝学習":"あさがくしゅう","朝学習・読書":"あさがくしゅう・どくしょ","朝学習・HR":"あさがくしゅう・ホームルーム","掃除・支度など":"そうじ・したく"};
 const WDK = ["にちようび", "げつようび", "かようび", "すいようび", "もくようび", "きんようび", "どようび"];
 const rb = (t, on) => { t = String(t || ""); const k = KANA[t]; return on && k ? `<ruby>${esc(t)}<rt>${esc(k)}</rt></ruby>` : esc(t); };
 function clsDayItems(c, dateS){
   const d = parse(dateS), w = d.getDay(); if(w < 1 || w > 5 || (c.holi || []).includes(dateS)) return null;
   const mode = (c.days || {})[dateS] || "normal"; if(mode === "off") return null;
-  const M = c.off[mode] || c.off.normal, grid = (c.grid || {})[DAYKEYS[w - 1]] || [], out = [];
+  const M0 = c.off[mode] || c.off.normal, M = (M0.wd && M0.wd[DAYKEYS[w - 1]]) || M0, grid = (c.grid || {})[DAYKEYS[w - 1]] || [], out = [];
   (M.low || []).forEach((t, i) => { if(!t) return; const cell = grid[i] || {}; out.push({type:"period", n:i + 1, sub:cell.s || "", start:t.start, end:t.end}); });
   (M.blocks || []).forEach(b => out.push({type:"block", label:b.label, start:b.start, end:b.end}));
   return {mode, label:M.label, dismiss:M.dismiss, items:out.sort((a, b) => mins(a.start) - mins(b.start))};
@@ -4448,7 +4501,11 @@ async function clsPayload(ed0, live){
   const clsEd = ed0 || window.clsEdNow();
   const t = todayS(), days = {}, holi = [];
   for(let i = 0; i < 45; i++){ const d = addDays(t, i); if(S.days && S.days[d]) days[d] = S.days[d]; else { const am = isWeekday(d) ? autoModeOf(d) : null; if(am) days[d] = am.mode; } if(holidayOf(d)) holi.push(d); }
-  const off = {}; Object.entries(OFFICIAL).forEach(([k, M]) => { off[k] = {label:M.label, dismiss:M.dismiss || "", low:(M.low || []).map(x => x ? {start:x.start, end:x.end} : null), blocks:(M.blocks || []).map(b => ({label:b.label, start:b.start, end:b.end}))}; });
+  const ser = M => ({label:M.label, dismiss:M.dismiss || "", low:(M.low || []).map(x => x ? {start:x.start, end:x.end} : null), blocks:(M.blocks || []).map(b => ({label:b.label, start:b.start, end:b.end}))});
+  const off = {}; Object.entries(OFFICIAL).forEach(([k, M]) => { off[k] = ser(M);
+    if(k === "off") return; const base = JSON.stringify(off[k]), wd = {};
+    DAYKEYS.forEach(dk => { const x = ser(asM(k, patFor(k, myGrade(), dk), dk)); if(JSON.stringify(x) !== base) wd[dk] = x; });
+    if(Object.keys(wd).length) off[k].wd = wd; });
   const grid = {}; DAYKEYS.forEach(dk => { grid[dk] = (clsEd.grid[dk] || []).map(x => x ? {s:x} : {}); });
   const prog = {}; if(clsEd.prog) new Set(Object.values(clsEd.grid).flat().filter(Boolean)).forEach(sub => { const lp = lastProg(sub, ""); if(lp && (lp.next || lp.unit)) prog[sub] = lp.next || progLabel(lp); });
   const pl = wxPlace();
@@ -4936,7 +4993,7 @@ function daySkyBar(st){
   const g = stops.map(([m, c]) => `${c} ${P(m)}`).join(",");
   const hm = m => `${Math.floor(m / 60)}:${pad(m % 60)}`;
   const t = todayS(), its = isWeekday(t) ? (dayItems(t) || []).filter(x => !x.cancelled) : [];
-  const md0 = dayMode(t), sch = its.length && OFFICIAL[md0] ? [mins(its[0].start), mins(OFFICIAL[md0].dismiss || its[its.length - 1].end)] : null;
+  const md0 = dayMode(t), sch = its.length && OFFICIAL[md0] ? [mins(its[0].start), mins(OFF(t, md0).dismiss || its[its.length - 1].end)] : null;
   return `<div class="daysky">
     ${sch ? `<div class="ds-school" style="left:${P(sch[0])};width:${(pc(sch[1]) - pc(sch[0])).toFixed(1)}%"><span>学校 ${hm(sch[0])}–${hm(sch[1])}</span></div>` : ""}
     <div class="ds-bar" style="background:linear-gradient(90deg,${g})"><i class="ds-now" id="ds-now" style="left:${P(st.m)}"></i></div>
@@ -5523,13 +5580,15 @@ function cellForm(dk, pi){
       <div class="btns"><button class="btn primary" type="submit">保存</button></div></form>`);
 }
 function periodsForm(){
-  const tbl = k => { const M = OFFICIAL[k];
-    const rows = [...M.low.map((t,i) => t ? {n:i+1, ...t, u:M.upper[i]} : null).filter(Boolean)];
-    const extra = M.upper.map((t,i) => (!M.low[i] && t) ? {n:i+1, start:"—", end:"", u:t} : null).filter(Boolean);
-    return `<div class="sec">${M.label}時程　<span style="font-weight:500;letter-spacing:0">下校 ${M.dismiss}</span></div>
-      <dl class="kv" style="grid-template-columns:auto 1fr auto">${[...rows, ...extra].map(r => `<dt>${r.n}時間目</dt><dd class="num">${r.start}${r.end?'–'+r.end:''}</dd><dd class="num" style="color:var(--muted);font-size:12.5px">${r.u && (r.u.start!==r.start) ? `高学年 ${r.u.start}–${r.u.end}` : ''}</dd>`).join("")}
-      ${M.blocks.map(b => `<dt>${esc(b.label)}</dt><dd class="num">${b.start}–${b.end}</dd><dd></dd>`).join("")}</dl>`; };
-  openPane(`${paneHead("時程表")}<p class="empty" style="margin-top:0">その日の時程は「今日」の上部で切り替えられます。</p>${MODES.map(tbl).join("")}<div class="btns"><button class="btn primary" data-tt-open="times">授業時間を編集</button></div>`);
+  const my = myGrade(), dkT = DAYKEYS[new Date().getDay() - 1] || "mon";
+  const tbl = k => { const md = SCHED.modes[k]; if(!md) return "";
+    const cur = patIdx(SCHED, k, my, dkT);
+    return `<div class="sec">${esc(md.label)}時程</div>${md.pats.map((P, i) => {
+      const its = [...(P.periods || []).map((t, n) => t ? {l:`${n+1}時間目`, ...t, p:1} : null).filter(Boolean), ...(P.blocks || [])].sort((a, z) => mins(a.start) - mins(z.start));
+      return `<div class="card" style="box-shadow:none;background:var(--surface-2);margin:0 0 10px;padding:12px 14px">
+        <h3 style="margin:0 0 6px">${PATL(i)}　${esc(P.name)}${i === cur ? `<span class="chip mini accent" style="margin-left:6px">今日の${my ? my + "年" : ""}</span>` : ""}<small class="hint" style="font-weight:500;margin-left:8px">${esc(patWhen(P))}${P.dismiss ? `・下校 ${P.dismiss}` : ""}</small></h3>
+        <dl class="kv" style="grid-template-columns:auto 1fr;margin:0">${its.map(x => `<dt>${x.p ? `<b>${esc(x.l)}</b>` : esc(x.label)}</dt><dd class="num">${x.start}–${x.end}</dd>`).join("")}</dl></div>`; }).join("")}`; };
+  openPane(`${paneHead("時程表")}<p class="empty" style="margin-top:0">その日の時程（通常・短縮・朝会）は「今日」の上部で切り替えられます。学年と曜日に合わせて、下の時程が自動で使われます${my ? `（自分のクラス：${my}年）` : ""}。</p>${MODES.map(tbl).join("")}<div class="btns"><button class="btn primary" data-tt-open="times">授業時間を編集</button></div>`);
 }
 
 function progressPane(key){
@@ -5581,7 +5640,7 @@ const atOf = (dateS, hm) => { const d = parse(dateS); const [h, m] = hm.split(":
 function reminderList(fromMs, toMs){
   const out = [], t = todayS();
   [t, addDays(t, 1)].forEach(ds => {
-    const items = (dayItems(ds) || []).filter(x => !x.cancelled), M = OFFICIAL[dayMode(ds)], dis = isWeekday(ds) ? mins(M.dismiss) : 0;
+    const items = (dayItems(ds) || []).filter(x => !x.cancelled), M = OFF(ds), dis = isWeekday(ds) ? mins(M.dismiss) : 0;
     items.forEach(x => {
       let before = null, title = "", body = `${x.start}〜${x.end}`;
       if(x.type === "period"){ if(cellKind(x.cell) === "free") return; before = pref("classBefore"); title = `${x.n}時間目 ${cellText(x.cell)}`;
@@ -6084,21 +6143,31 @@ document.addEventListener("click", async (ev) => {
     const e = ttEd;
     if(d.ttTab){ e.tab = d.ttTab; e.csv = null; ttDraw(); return; }
     if(d.ttDay){ e.day = d.ttDay; ttDraw(); return; }
-    if(d.ttMode){ e.mode = d.ttMode; ttDraw(); return; }
+    if(d.ttMode){ e.mode = d.ttMode; e.pi = Math.max(0, patIdx(e.sch, e.mode, e.sch.myGrade, "mon")); ttDraw(); return; }
     if(b.matches("[data-tt-addrow]")){ DAYKEYS.forEach(dk => e.grid[dk].push({})); e.dirty = true; ttDraw(); return; }
     if(b.matches("[data-tt-delrow]")){ e.grid[e.day].pop(); e.dirty = true; ttDraw(); return; }
     if(b.matches("[data-tt-photo]")){ ttPhoto(); return; }
-    if(d.ttTpl !== undefined){ const t = TT_TPL[+d.ttTpl], M = e.off[e.mode]; M.dismiss = t.dismiss; M.low = t.low.map(([a, z]) => ({start:a, end:z})); M.upper = []; M.blocks = t.blocks.map(([l, a, z]) => ({label:l, start:a, end:z})); e.dirty = true; ttDraw(); toast(`「${t.name}」を入れました。時刻を学校に合わせて直してください`); return; }
+    if(d.ttPreset !== undefined){ if(!confirm("通常・短縮・朝会の授業時間を、2026年度の学校の時程（学年・曜日ごと）に入れかえます。いまの授業時間は消えます（保存するまでは元に戻せます）。よろしいですか？")) return;
+      e.sch = {v:2, myGrade:e.sch.myGrade || "", modes:schoolPreset2026()}; e.mode = "normal"; e.pi = Math.max(0, patIdx(e.sch, "normal", e.sch.myGrade, "mon")); e.dirty = true; ttDraw();
+      toast(e.sch.myGrade ? "入れました。確認して保存してください" : "入れました。「自分のクラスの学年」を選んでから保存してください"); return; }
+    if(d.ttMygrade){ e.sch.myGrade = d.ttMygrade; e.pi = Math.max(0, patIdx(e.sch, e.mode, d.ttMygrade, "mon")); e.dirty = true; ttDraw(); return; }
     if(b.matches("[data-tt-copyday]")){ if(b.dataset.armed){ DAYKEYS.forEach(dk => e.grid[dk] = clone(e.grid[e.day])); e.dirty = true; ttDraw(); toast("全曜日にコピーしました"); } else { b.dataset.armed = "1"; b.textContent = "もう一度押すとコピー"; } return; }
-    const M = e.off[e.mode];
-    if(b.matches("[data-tt-addp]")){ const last = [...M.low].reverse().find(Boolean); const st = last ? plusMin(last.end, 5) : "08:45"; M.low.push({start:st, end:plusMin(st, 45)}); if(M.upper.length) M.upper.push({start:st, end:plusMin(st, 45)}); e.dirty = true; ttDraw(); return; }
-    if(b.matches("[data-tt-delp]")){ M.low.pop(); if(M.upper.length > M.low.length) M.upper.length = Math.max(M.low.length, 0); e.dirty = true; ttDraw(); return; }
-    if(d.ttNullp !== undefined && b.matches("[data-tt-nullp]")){ M.low[+d.ttNullp] = null; e.dirty = true; ttDraw(); return; }
-    if(d.ttRevive !== undefined && b.matches("[data-tt-revive]")){ const i = +d.ttRevive, prev = M.low.slice(0, i).reverse().find(Boolean); const st = prev ? plusMin(prev.end, 5) : "08:45"; M.low[i] = {start:st, end:plusMin(st, 45)}; e.dirty = true; ttDraw(); return; }
-    if(b.matches("[data-tt-addb]")){ (M.blocks = M.blocks || []).push({label:"", start:"", end:""}); ttDraw(); return; }
-    if(d.ttDelb !== undefined && b.matches("[data-tt-delb]")){ M.blocks.splice(+d.ttDelb, 1); e.dirty = true; ttDraw(); return; }
-    if(b.matches("[data-tt-upper]")){ e.showUpper = b.getAttribute("aria-checked") !== "true"; if(e.showUpper && !(M.upper || []).length) M.upper = clone(M.low); if(!e.showUpper) MODES.forEach(m => { if(e.off[m]) e.off[m].upper = clone(e.off[m].low); }); e.dirty = true; ttDraw(); return; }
-    if(b.matches("[data-tt-addup]")){ const last = [...M.upper].reverse().find(Boolean); const st = last ? plusMin(last.end, 5) : "08:45"; M.upper.push({start:st, end:plusMin(st, 45)}); e.dirty = true; ttDraw(); return; }
+    const md = e.sch.modes[e.mode], P0 = md && md.pats[e.pi];
+    if(d.ttPick !== undefined && b.matches("[data-tt-pick]")){ if(+d.ttPick >= 0){ e.pi = +d.ttPick; ttDraw(); } return; }
+    if(b.matches("[data-tt-addpat]")){ md.pats.push(newPat()); e.pi = md.pats.length - 1; e.dirty = true; ttDraw(); return; }
+    if(!P0) return;
+    if(d.ttTpl !== undefined){ const t = TT_TPL[+d.ttTpl]; P0.dismiss = t.dismiss; P0.periods = t.low.map(([a, z]) => ({start:a, end:z})); P0.blocks = t.blocks.map(([l, a, z]) => ({label:l, start:a, end:z})); e.dirty = true; ttDraw(); toast(`「${t.name}」を入れました。時刻を学校に合わせて直してください`); return; }
+    if(d.ttPg){ const L = P0.grades = P0.grades || [], g = d.ttPg; P0.grades = L.includes(g) ? L.filter(x => x !== g) : [...L, g].sort(); e.dirty = true; ttDraw(); return; }
+    if(d.ttPd){ const L = P0.days = P0.days || [], k = d.ttPd; P0.days = L.includes(k) ? L.filter(x => x !== k) : DAYKEYS.filter(x => x === k || L.includes(x)); e.dirty = true; ttDraw(); return; }
+    if(b.matches("[data-tt-duppat]")){ md.pats.splice(e.pi + 1, 0, newPat(P0)); e.pi++; e.dirty = true; ttDraw(); toast("コピーしました。学年や曜日を変えて使ってください"); return; }
+    if(b.matches("[data-tt-delpat]")){ if(!b.dataset.armed){ b.dataset.armed = "1"; b.textContent = "もう一度押すと消す"; return; } md.pats.splice(e.pi, 1); e.pi = Math.max(0, e.pi - 1); e.dirty = true; ttDraw(); return; }
+    const L = P0.periods = P0.periods || [];
+    if(b.matches("[data-tt-addp]")){ const last = [...L].reverse().find(Boolean); const st = last ? plusMin(last.end, 5) : "08:45"; L.push({start:st, end:plusMin(st, 45)}); e.dirty = true; ttDraw(); return; }
+    if(b.matches("[data-tt-delp]")){ L.pop(); e.dirty = true; ttDraw(); return; }
+    if(d.ttNullp !== undefined && b.matches("[data-tt-nullp]")){ L[+d.ttNullp] = null; e.dirty = true; ttDraw(); return; }
+    if(d.ttRevive !== undefined && b.matches("[data-tt-revive]")){ const i = +d.ttRevive, prev = L.slice(0, i).reverse().find(Boolean); const st = prev ? plusMin(prev.end, 5) : "08:45"; L[i] = {start:st, end:plusMin(st, 45)}; e.dirty = true; ttDraw(); return; }
+    if(b.matches("[data-tt-addb]")){ (P0.blocks = P0.blocks || []).push({label:"", start:"", end:""}); ttDraw(); return; }
+    if(d.ttDelb !== undefined && b.matches("[data-tt-delb]")){ P0.blocks.splice(+d.ttDelb, 1); e.dirty = true; ttDraw(); return; }
     if(b.matches("[data-tt-save]")){ b.disabled = true; try { await ttSave(); } finally { b.disabled = false; } return; }
     if(d.csvExport){ d.csvExport === "grid" ? exportTT() : exportTimes(); return; }
     if(d.csvPaste){ e.csv = {kind:d.csvPaste, paste:true}; ttDraw(); setTimeout(() => $("#csvtext") && $("#csvtext").focus(), 60); return; }
@@ -6658,7 +6727,7 @@ const concierge = (() => {
       out.push({key:`old:${k.id}`, snoozeDays:5, pose:"ponder", text:pick([`ねえねえ、「${k.title}」ってどうなった？${d}日そのままだよ`, `「${k.title}」、${d}日さわってないみたい。まだ必要？`, `あれやった？「${k.title}」…もしかして、もう終わってる？`]), acts:[["開く", () => taskForm(k)], ["完了にする", async () => { await put("tasks", k.id, {...k, status:"done"}); react("joy"); }]]});
     });
     { const am = isWeekday(t) && !(S.days && S.days[t]) ? autoModeOf(t) : null;
-      if(am && n < mins(OFFICIAL[am.mode].dismiss)) out.push({key:`auto:${t}`, pose:"wave", text:pick([`今日は「${am.ev.title}」なので、${OFFICIAL[am.mode].label}時程にしておいたよ！`, `学校の予定に「${am.ev.title}」があったので、今日は${OFFICIAL[am.mode].label}時程です。`]), acts:[["日程を見る", () => { ui.day = null; go("today"); }]]}); }
+      if(am && n < mins(OFF(t, am.mode).dismiss)) out.push({key:`auto:${t}`, pose:"wave", text:pick([`今日は「${am.ev.title}」なので、${OFFICIAL[am.mode].label}時程にしておいたよ！`, `学校の予定に「${am.ev.title}」があったので、今日は${OFFICIAL[am.mode].label}時程です。`]), acts:[["日程を見る", () => { ui.day = null; go("today"); }]]}); }
     // 6) today's one-off changes, before they happen
     const ch = (dayItems(t) || []).filter(x => x.type === "period" && x.changed && mins(x.start) > n);
     if(ch.length) out.push({key:"changes", pose:"wave", text:`今日は${ch.map(x => `${x.n}時間目が${x.cancelled ? "なし" : `「${cellText(x.cell)}」`}`).join("、")}に変わっています。`, acts:[["日程を見る", () => { ui.day = null; go("today"); }]]});
@@ -6679,7 +6748,7 @@ const concierge = (() => {
         text:w.rainAt ? pickOf([`今日は${w.rainAt.h}時ごろから雨みたい。傘わすれずに！`, `あとで雨が降るよ（${w.rainAt.p}%）。折りたたみ傘ある？`]) : w.uvMax >= 6 ? pickOf(["今日は紫外線が強いよ。日焼け止め塗った？", "日差しが強い日だよ〜。日焼け止めを忘れずに！"]) : `今日は寒暖差${w.hi - w.lo}℃！羽織るもの持っていこ`});
       if(w && n >= 15 * 60 && n < 19 * 60 && w.rainAt) out.push({key:"wx:pm", pose:"surprise", text:`帰りは雨かも（${w.rainAt.h}時ごろ ${w.rainAt.p}%）。傘を持ってね`}); }
     // 8) greetings and check-ins (lowest priority, at most once a day each)
-    const wd = new Date().getDay(), dis = isWeekday(t) ? mins(OFFICIAL[dayMode(t)].dismiss) : 15*60;
+    const wd = new Date().getDay(), dis = isWeekday(t) ? mins(OFF(t).dismiss) || 15*60 : 15*60;
     if(n < 8*60 + 30) out.push({key:"hi:am", pose:"bow", text:pick(["おはようございます！今日もいっしょにがんばろうね", "おはよう！今日の予定、見ておく？", "おはようございます！いい1日になりますように"])});
     if(n >= 12*60 + 20 && n < 13*60 + 30) out.push({key:"hi:lunch", pose:pickOf(["strawberry", "tea"]), text:pick(["お昼ごはん、ちゃんと食べた？", "ひと休みできてる？お水も飲んでね", "午後もがんばろうね！"])});
     if(n >= dis && n < 18*60) out.push({key:"hi:after", pose: wd === 5 ? "cake" : pickOf(["bow", "tea", "stretch"]), text: wd === 5 ? pick(["1週間おつかれさまでした！", "金曜日だ！今週もおつかれさま！"]) : pick(["今日もおつかれさまです！", "授業おつかれさま！ひと息つこ", "おつかれさまです！今日もえらい！"])});
@@ -6777,7 +6846,7 @@ const HM = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const normHM = s => { s = String(s || "").trim().replace(/[：]/g, ":").replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)); const m = s.match(/^(\d{1,2})[:時](\d{2})/); return m ? `${pad(+m[1])}:${m[2]}` : (/^\d{3,4}$/.test(s) ? `${pad(+s.slice(0, -2))}:${s.slice(-2)}` : ""); };
 let ttEd = null;
 function ttSetupPane(tab){
-  ttEd = {tab: tab || "grid", day: "mon", mode: "normal", grid: clone(tt().grid || {}), off: clone(OFFICIAL), upper: upperGrades().join(","), csv: null, dirty: false};
+  ttEd = {tab: tab || "grid", day: "mon", mode: "normal", pi: 0, grid: clone(tt().grid || {}), sch: clone(SCHED), csv: null, dirty: false};
   DAYKEYS.forEach(dk => { ttEd.grid[dk] = ttEd.grid[dk] || []; while(ttEd.grid[dk].length < NP()) ttEd.grid[dk].push({}); });
   openPane("", ttDraw); ttDraw();
 }
@@ -6785,6 +6854,35 @@ const TT_TPL = [
   {name:"45分授業（小学校の例）", dismiss:"15:30", low:[["08:45","09:30"],["09:40","10:25"],["10:45","11:30"],["11:40","12:25"],["13:30","14:15"],["14:25","15:10"]], blocks:[["朝の会","08:30","08:40"],["中休み","10:25","10:45"],["給食・昼休み","12:25","13:30"],["帰りの会","15:10","15:25"]]},
   {name:"50分授業（中学校の例）", dismiss:"15:50", low:[["08:50","09:40"],["09:50","10:40"],["10:50","11:40"],["11:50","12:40"],["13:30","14:20"],["14:30","15:20"]], blocks:[["朝のHR","08:35","08:45"],["昼休み","12:40","13:30"],["帰りのHR","15:25","15:40"]]},
   {name:"40分授業（短縮の例）", dismiss:"12:40", low:[["08:45","09:25"],["09:35","10:15"],["10:30","11:10"],["11:20","12:00"]], blocks:[["朝の会","08:30","08:40"],["中休み","10:15","10:30"],["帰りの会","12:00","12:15"]]}];
+/* 2026年度 授業時程（学校のお知らせ）: 通常 by grade (水曜 differs), 短縮 (4・7・12・3月など), 朝会 derived from 通常 */
+function schoolPreset2026(){
+  const P = (a, z) => ({start:a, end:z}), B = (l, a, z) => ({label:l, start:a, end:z});
+  const am = () => [P("08:45","09:30"), P("09:35","10:20"), P("10:45","11:30"), P("11:35","12:20")], rest = B("中休み","10:20","10:40");
+  const pat = (name, grades, days, periods, blocks, dismiss) => ({name, grades, days, periods, blocks, dismiss});
+  const g12 = (lunch, days) => pat(days.length ? "1・2年 水曜" : "1・2年", ["1","2"], days, [...am(), P("13:40","14:25")],
+    [B("朝のHR","08:35","08:40"), rest, B(lunch,"12:20","13:20"), B("整理整頓・清掃","13:20","13:35"), B("帰りのHR","14:30","14:50")], "14:50");
+  const g3 = (lunch, days) => pat(days.length ? "3年 水曜" : "3年", ["3"], days, [...am(), P("13:40","14:25"), P("14:30","15:15")],
+    [B("朝学習・読書","08:10","08:25"), B("朝のHR","08:30","08:40"), rest, B(lunch,"12:20","13:40"), B("清掃","15:20","15:35"), B("帰りのHR","15:40","15:45")], "15:45");
+  const morn = () => [B("朝のHR","08:10","08:20"), B("朝学習","08:20","08:40"), rest];
+  const g4up = (name, grades, end) => pat(name, grades, [], [...am(), P("13:40","14:25"), P("14:30","15:15")],
+    [...morn(), B("給食・昼休み","12:20","13:40"), B("清掃","15:20","15:35"), B("帰りのHR","15:40",end)], end);
+  const g4upW = (name, grades, end) => pat(name, grades, ["wed"], [...am(), P("12:55","13:40"), P("13:45","14:30")],
+    [...morn(), B("弁当・昼休み","12:20","12:50"), B("クラブ活動","14:35","15:20"), B("帰りのHR","15:35",end)], end);
+  const normal = [g12("給食・昼休み", []), g12("弁当・昼休み", ["wed"]), g3("給食・昼休み", []), g3("弁当・昼休み", ["wed"]),
+    g4up("4年", ["4"], "15:45"), g4upW("4年 水曜", ["4"], "15:45"), g4up("5・6年", ["5","6"], "15:55"), g4upW("5・6年 水曜", ["5","6"], "15:55")];
+  const sp = () => [P("08:45","09:30"), P("09:35","10:20"), P("10:30","11:15")], sr = B("中休み","10:20","10:30");
+  const short = [
+    pat("1・2年", ["1","2"], [], sp(), [B("朝のHR","08:35","08:40"), sr, B("給食・昼休み","11:15","12:15"), B("掃除・支度など","12:15","12:30"), B("帰りのHR","12:35","12:45")], "12:55"),
+    pat("3・4年", ["3","4"], [], [...sp(), P("11:20","12:05")], [B("朝学習・HR","08:10","08:40"), sr, B("給食・昼休み","12:05","12:55"), B("帰りのHR","13:35","13:55")], "13:55"),
+    pat("5・6年", ["5","6"], [], [...sp(), P("11:20","12:05")], [B("朝学習・HR","08:10","08:40"), sr, B("給食・昼休み","12:05","12:55"), B("帰りのHR","13:45","14:05")], "14:05")];
+  /* 朝会: 朝会 8:45〜, 1時間目 9:05〜9:50, 2時間目 9:55〜10:40, 中休みなし, 3時間目からは通常どおり */
+  const assembly = normal.map(x => { const y = cp(x); y.periods[0] = P("09:05","09:50"); y.periods[1] = P("09:55","10:40");
+    y.blocks = [...y.blocks.filter(b => b.label !== "中休み"), B("朝会","08:45","09:05")]; return y; });
+  return {normal:{label:"通常", pats:normal}, short:{label:"短縮", pats:short}, assembly:{label:"朝会", pats:assembly}};
+}
+const newPat = (from) => from ? {...cp(from), name:(from.name || "時程") + " のコピー"} : {name:"新しい時程", grades:[], days:[], periods:[{start:"08:45", end:"09:30"}], blocks:[], dismiss:""};
+const PATL = i => String.fromCharCode(65 + i);
+const patWhen = p => `${(p.grades || []).length ? p.grades.join("・") + "年" : "全学年"}／${(p.days || []).length ? p.days.map(d => DAYJP[DAYKEYS.indexOf(d)]).join("・") + "曜" : "全曜日"}`;
 async function ttPhoto(){
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
   inp.onchange = async () => { const f = inp.files[0]; if(!f || !ttEd) return; toast("読み取っています…（30秒ほど）");
@@ -6855,31 +6953,44 @@ function ttDraw(){
       <div class="editfoot"><button type="button" class="pill-btn" data-tt-addrow>${ico("plus")}時限を足す</button>${rows.length > 1 ? `<button type="button" class="pill-btn danger" data-tt-delrow>最後の時限を消す</button>` : ""}<button type="button" class="pill-btn" data-tt-copyday>この曜日を全曜日にコピー</button></div>
       <p class="hint" style="margin-top:10px">クラスは他学年・他クラスの授業のときだけ入れます（例：4-2）。自分のクラスなら空欄で大丈夫です。</p>`;
   } else if(e.tab === "times"){
-    const M = e.off[e.mode] = e.off[e.mode] || {label:MODEJP[e.mode], dismiss:"", low:[], upper:[], blocks:[]};
-    const tpl = `<div class="tt-tpl"><b>ひな形から作る</b><small>近いものを選んでから、時刻だけ直すと早いです</small><div class="acts">${TT_TPL.map((t, i) => `<button type="button" class="chip" data-tt-tpl="${i}">${t.name}</button>`).join("")}</div></div>`;
-    const showUp = !!e.showUpper || (M.upper || []).some((t, i) => t && (!M.low[i] || t.start !== M.low[i].start || t.end !== M.low[i].end));
-    body = tpl + `<div class="seg mini" role="group" aria-label="時程" style="margin-bottom:12px;display:flex">${MODES.map(k => `<button type="button" data-tt-mode="${k}" aria-pressed="${e.mode===k}" style="flex:1">${MODEJP[k]}</button>`).join("")}</div>
-      <div class="frow"><div class="field"><label>この時程の名前</label><input class="input" value="${esc(M.label)}" data-tt="off.${e.mode}.label"></div>
-        <div class="field"><label>下校</label><input class="input" type="time" value="${esc(M.dismiss)}" data-tt="off.${e.mode}.dismiss"></div></div>
-      <div class="sec" style="margin-top:4px">授業</div>
-      ${M.low.map((t, i) => `<div class="ttrow"><span class="pno num">${i+1}</span>${t === null ? `<span class="hint" style="flex:1">この時程ではなし</span><button type="button" class="chip" data-tt-revive="${i}">戻す</button>` :
-        `<input class="input" type="time" value="${esc(t.start)}" data-tt="off.${e.mode}.low.${i}.start" aria-label="${i+1}時間目 開始"><span>–</span><input class="input" type="time" value="${esc(t.end)}" data-tt="off.${e.mode}.low.${i}.end" aria-label="${i+1}時間目 終了"><button type="button" class="chip" data-tt-nullp="${i}" title="この時程ではなし">なし</button>`}</div>`).join("")}
-      <div class="editfoot"><button type="button" class="pill-btn" data-tt-addp>${ico("plus")}時限を足す</button>${M.low.length > 1 ? `<button type="button" class="pill-btn danger" data-tt-delp>最後の時限を消す</button>` : ""}</div>
-      <div class="sec">休み時間・HR など</div>
-      ${(M.blocks || []).map((b, i) => `<div class="ttrow"><input class="input" value="${esc(b.label)}" placeholder="名前" data-tt="off.${e.mode}.blocks.${i}.label" style="min-width:0"><input class="input" type="time" value="${esc(b.start)}" data-tt="off.${e.mode}.blocks.${i}.start"><span>–</span><input class="input" type="time" value="${esc(b.end)}" data-tt="off.${e.mode}.blocks.${i}.end"><button type="button" class="icon-btn sm" data-tt-delb="${i}" aria-label="消す">${ico("close")}</button></div>`).join("")}
-      <div class="editfoot"><button type="button" class="pill-btn" data-tt-addb>${ico("plus")}追加</button></div>
-      <div class="sec">高学年の時程（任意）</div>
-      <div class="setrow" style="border-top:0"><span class="main"><b>学年によって授業時間が違う</b><small>他学年の授業に出るとき、その学年の時刻で表示します</small></span><button type="button" class="switch" role="switch" aria-checked="${showUp}" data-tt-upper aria-label="学年で時程が違う"></button></div>
-      ${showUp ? `<div class="field"><label>この時程を使う学年（カンマ区切り）</label><input class="input" value="${esc(e.upper)}" data-tt="upper" placeholder="3,4,5,6"></div>
-        ${(M.upper.length ? M.upper : M.low).map((t, i) => `<div class="ttrow"><span class="pno num">${i+1}</span>${t === null || t === undefined ? `<span class="hint" style="flex:1">なし</span>` : `<input class="input" type="time" value="${esc(t.start)}" data-tt="off.${e.mode}.upper.${i}.start"><span>–</span><input class="input" type="time" value="${esc(t.end)}" data-tt="off.${e.mode}.upper.${i}.end">`}</div>`).join("")}
-        <div class="editfoot"><button type="button" class="pill-btn" data-tt-addup>${ico("plus")}高学年の時限を足す</button></div>` : ""}`;
+    const sch = e.sch, md = sch.modes[e.mode] = sch.modes[e.mode] || {label:MODEJP[e.mode], pats:[]};
+    if(!md.pats.length) md.pats.push(newPat());
+    e.pi = Math.max(0, Math.min(e.pi || 0, md.pats.length - 1));
+    const P0 = md.pats[e.pi], base = `sch.modes.${e.mode}.pats.${e.pi}`, my = String(sch.myGrade || "");
+    const tpl = `<div class="tt-tpl"><b>ひな形から選ぶ</b><small>学校の時程は、通常・短縮・朝会を学年・曜日ごとにまとめて入れます。ほかは、いま開いている時程だけに入ります</small><div class="acts"><button type="button" class="chip accent" data-tt-preset="school2026">2026年度 学校の時程（お知らせ）</button>${TT_TPL.map((t, i) => `<button type="button" class="chip" data-tt-tpl="${i}">${t.name}</button>`).join("")}</div></div>`;
+    const mine = `<div class="field"><label>自分のクラスの学年</label><div class="seg mini" role="group" aria-label="自分のクラスの学年" style="display:flex">${["1","2","3","4","5","6"].map(g => `<button type="button" data-tt-mygrade="${g}" aria-pressed="${my === g}" style="flex:1">${g}年</button>`).join("")}</div>
+      <small class="hint" style="display:block;margin-top:4px">「今日」と教室モニターは、この学年の時程で出ます。時間割でクラスに「4-2」などと入れたコマは、その学年の時刻になります。</small></div>`;
+    const matrix = `<div class="sec">学年 × 曜日で、どれが使われるか</div><div class="tt-wrap"><table class="tt pmx"><tr><th></th>${DAYJP.map(x => `<th>${x}</th>`).join("")}</tr>
+      ${["1","2","3","4","5","6"].map(g => `<tr><td class="pn"><b>${g}年</b></td>${DAYKEYS.map(dk => { const i = patIdx(sch, e.mode, g, dk);
+        return `<td><button type="button" class="cell ${i === e.pi ? "class now" : "free"} ${g === my ? "todaycol" : ""}" data-tt-pick="${i}" aria-label="${g}年 ${DAYJP[DAYKEYS.indexOf(dk)]}曜 ${esc((md.pats[i] || {}).name || "")}"><b>${i < 0 ? "—" : PATL(i)}</b></button></td>`; }).join("")}</tr>`).join("")}</table></div>
+      <div class="acts" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${md.pats.map((p, i) => `<button type="button" class="chip ${i === e.pi ? "accent" : ""}" data-tt-pick="${i}" aria-pressed="${i === e.pi}"><b>${PATL(i)}</b>&nbsp;${esc(p.name || "時程")}</button>`).join("")}<button type="button" class="chip" data-tt-addpat>${ico("plus")}追加</button></div>`;
+    const chips = (k, list, sel, lab) => `<div class="acts" style="display:flex;gap:6px;flex-wrap:wrap">${list.map(([v, l]) => `<button type="button" class="chip ${sel.includes(v) ? "accent" : ""}" data-tt-${k}="${v}" aria-pressed="${sel.includes(v)}">${l}</button>`).join("")}<small class="hint" style="align-self:center">${sel.length ? "" : lab}</small></div>`;
+    body = tpl + `<div class="seg mini" role="group" aria-label="時程" style="margin-bottom:12px;display:flex">${MODES.map(k => `<button type="button" data-tt-mode="${k}" aria-pressed="${e.mode===k}" style="flex:1">${esc((sch.modes[k] || {}).label || MODEJP[k])}</button>`).join("")}</div>
+      ${mine}
+      <div class="field"><label>この時程の名前（予定の名前に入っていると、その日はこの時程に切り替わります）</label><input class="input" value="${esc(md.label || MODEJP[e.mode])}" data-tt="sch.modes.${e.mode}.label"></div>
+      ${matrix}
+      <div class="card" style="box-shadow:none;background:var(--surface-2);margin:8px 0 12px">
+        <h3 style="margin-top:0">${PATL(e.pi)}　${esc(P0.name || "時程")}<small class="hint" style="font-weight:500;margin-left:8px">${esc(patWhen(P0))}</small></h3>
+        <div class="frow"><div class="field"><label>名前</label><input class="input" value="${esc(P0.name)}" data-tt="${base}.name"></div>
+          <div class="field"><label>下校</label><input class="input" type="time" value="${esc(P0.dismiss)}" data-tt="${base}.dismiss"></div></div>
+        <div class="field"><label>使う学年</label>${chips("pg", ["1","2","3","4","5","6"].map(g => [g, g + "年"]), P0.grades || [], "選ばないと全学年")}</div>
+        <div class="field"><label>使う曜日</label>${chips("pd", DAYKEYS.map((d, i) => [d, DAYJP[i]]), P0.days || [], "選ばないと全曜日")}</div>
+        <div class="sec" style="margin-top:4px">授業</div>
+        ${(P0.periods || []).map((t, i) => `<div class="ttrow"><span class="pno num">${i+1}</span>${!t ? `<span class="hint" style="flex:1">この時程ではなし</span><button type="button" class="chip" data-tt-revive="${i}">戻す</button>` :
+          `<input class="input" type="time" value="${esc(t.start)}" data-tt="${base}.periods.${i}.start" aria-label="${i+1}時間目 開始"><span>–</span><input class="input" type="time" value="${esc(t.end)}" data-tt="${base}.periods.${i}.end" aria-label="${i+1}時間目 終了"><button type="button" class="chip" data-tt-nullp="${i}" title="この時程ではなし">なし</button>`}</div>`).join("")}
+        <div class="editfoot"><button type="button" class="pill-btn" data-tt-addp>${ico("plus")}時限を足す</button>${(P0.periods || []).length > 1 ? `<button type="button" class="pill-btn danger" data-tt-delp>最後の時限を消す</button>` : ""}</div>
+        <div class="sec">休み時間・HR など</div>
+        ${(P0.blocks || []).map((x, i) => `<div class="ttrow"><input class="input" value="${esc(x.label)}" placeholder="名前" data-tt="${base}.blocks.${i}.label" style="min-width:0"><input class="input" type="time" value="${esc(x.start)}" data-tt="${base}.blocks.${i}.start"><span>–</span><input class="input" type="time" value="${esc(x.end)}" data-tt="${base}.blocks.${i}.end"><button type="button" class="icon-btn sm" data-tt-delb="${i}" aria-label="消す">${ico("close")}</button></div>`).join("")}
+        <div class="editfoot"><button type="button" class="pill-btn" data-tt-addb>${ico("plus")}追加</button><button type="button" class="pill-btn" data-tt-duppat>この時程をコピー</button>${md.pats.length > 1 ? `<button type="button" class="pill-btn danger" data-tt-delpat>この時程を消す</button>` : ""}</div>
+      </div>
+      <p class="hint">同じ学年・曜日に当てはまる時程が2つあるときは、学年と曜日の両方を指定したもの → 学年だけ → 曜日だけ → 指定なし の順で使います。</p>`;
   } else {
     body = `<p class="empty" style="margin-top:0">Excel やスプレッドシートで作った表をまとめて読み込めます。読み込んだ内容は「時間割」「授業時間」のタブで確認してから保存します。</p>
       <div class="card" style="box-shadow:none;background:var(--surface-2);margin-bottom:12px"><h3>時間割</h3>
         <p class="hint" style="margin:0 0 8px">形式は2通りOK：①表の形（1行目に 月,火,水,木,金、1列目に時限。セルは「国語」「情報探究 4-2」）②1行1コマ（曜日,時限,教科,クラス,種類）</p>
         <div class="acts" style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="chip accent" data-csv-file="grid">ファイルから</button><button type="button" class="chip accent" data-csv-sheet="grid">スプレッドシートから</button><button type="button" class="chip" data-csv-paste="grid">貼り付け</button><button type="button" class="chip" data-csv-export="grid">今の時間割を書き出す</button></div></div>
       <div class="card" style="box-shadow:none;background:var(--surface-2);margin-bottom:12px"><h3>授業時間</h3>
-        <p class="hint" style="margin:0 0 8px">列：時程,種類,名前,開始,終了,学年帯　例「通常,授業,1,08:45,09:30」「通常,休み,中休み,10:25,10:45」「通常,下校,,15:00,」。学年帯に「高」と書くと高学年用になります。</p>
+        <p class="hint" style="margin:0 0 8px">列：時程,種類,名前,開始,終了,学年,曜日　例「通常,授業,1,08:45,09:30,1・2,」「通常,授業,5,12:55,13:40,4,水」「通常,下校,,15:45,,4,」。学年・曜日が空なら全学年・全曜日。同じ学年・曜日の行が1つの時程になり、書いていない時限・休み時間・下校は全学年の行から補います。</p>
         <div class="acts" style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="chip accent" data-csv-file="times">ファイルから</button><button type="button" class="chip accent" data-csv-sheet="times">スプレッドシートから</button><button type="button" class="chip" data-csv-paste="times">貼り付け</button><button type="button" class="chip" data-csv-export="times">今の授業時間を書き出す</button></div></div>
       ${e.csv && e.csv.paste ? `<div class="field"><label>${e.csv.kind === "grid" ? "時間割" : "授業時間"}を貼り付け（スプレッドシートからのコピーもOK）</label><textarea id="csvtext" style="min-height:140px;font-family:var(--f-num)"></textarea><div class="btns"><button type="button" class="btn primary" data-csv-read>読み込む</button></div></div>` : ""}
       ${e.csv && e.csv.result ? e.csv.result : ""}`;
@@ -6900,17 +7011,23 @@ async function ttSave(){
       while(grid[dk].length && !grid[dk][grid[dk].length - 1].subject && grid[dk].length > (OFFICIAL.normal.low || []).length) grid[dk].pop(); });
     await putTT({...(S.tt || {}), grid}); toast("時間割を保存しました"); concierge.react("joy"); e.dirty = false; return;
   }
-  const off = clone(e.off), bad = [];
-  MODES.forEach(m => { const M = off[m]; if(!M) return;
-    M.label = (M.label || MODEJP[m]).trim(); M.dismiss = normHM(M.dismiss) || M.dismiss || "";
-    const fix = (t, where) => { if(!t) return null; const st = normHM(t.start), en = normHM(t.end); if(!st || !en || st >= en){ bad.push(`${MODEJP[m]} ${where}`); } return {start:st || t.start, end:en || t.end}; };
-    M.low = (M.low || []).map((t, i) => fix(t, `${i+1}時間目`));
-    M.upper = (M.upper && M.upper.length ? M.upper : M.low).map((t, i) => t ? fix(t, `高学年 ${i+1}時間目`) : null);
-    M.blocks = (M.blocks || []).filter(b => b && (b.label || b.start)).map(b => ({label:(b.label || "休み").trim(), ...(fix(b, b.label || "休み") || {})}));
+  const sch = clone(e.sch), bad = [];
+  MODES.forEach(m => { const md = sch.modes[m]; if(!md) return;
+    md.label = (md.label || MODEJP[m]).trim() || MODEJP[m];
+    md.pats = (md.pats || []).map((P, pi) => {
+      const who = `${MODEJP[m]}「${P.name || PATL(pi)}」`;
+      const fix = (t, where) => { if(!t) return null; const st = normHM(t.start), en = normHM(t.end); if(!st || !en || st >= en) bad.push(`${who} ${where}`); return {start:st || t.start, end:en || t.end}; };
+      return {name:String(P.name || "").trim() || `時程${PATL(pi)}`, grades:(P.grades || []).map(String), days:(P.days || []).filter(d => DAYKEYS.includes(d)),
+        dismiss:normHM(P.dismiss) || "", periods:(P.periods || []).map((t, i) => fix(t, `${i+1}時間目`)),
+        blocks:(P.blocks || []).filter(x => x && (x.label || x.start)).map(x => ({label:(x.label || "休み").trim(), ...(fix(x, x.label || "休み") || {})}))}; });
   });
   if(bad.length){ toast(`時刻を確認してください：${bad.slice(0, 3).join("、")}`); return; }
-  const ug = String(e.upper || "").split(/[,、\s]+/).map(x => x.replace(/[^0-9]/g, "")).filter(Boolean);
-  await db.doc("config/school").set({...(SCHOOL || {}), official:off, upperGrades:ug});
+  if(!sch.myGrade){ toast("「自分のクラスの学年」を選んでください"); return; }
+  sch.v = 2;
+  /* keep the old shape too, for an older copy of the app that may still be open somewhere */
+  const legacy = {}; MODES.forEach(m => { const md = sch.modes[m]; if(!md) return; const P = patFor(m, sch.myGrade, "mon", sch) || {};
+    legacy[m] = {label:md.label, dismiss:P.dismiss || "", low:P.periods || [], upper:P.periods || [], blocks:P.blocks || []}; });
+  await db.doc("config/school").set({...(SCHOOL || {}), sched:sch, official:legacy});
   toast("授業時間を保存しました"); concierge.react("joy"); e.dirty = false;
 }
 
@@ -6968,22 +7085,36 @@ function ttFromRows(rows){
 function timesFromRows(rows){
   const head = rows[0] || [], hasHead = head.some(h => /時程|種類|開始/.test(h));
   const ix = (k, d) => { const i = head.findIndex(h => k.test(h)); return hasHead && i >= 0 ? i : d; };
-  const iM = ix(/時程|mode/i, 0), iT = ix(/種類|type/i, 1), iN = ix(/名前|時限|name/i, 2), iS = ix(/開始|start/i, 3), iE = ix(/終了|end/i, 4), iB = ix(/学年帯|band/i, 5);
-  const off = {}, errs = []; let n = 0;
+  const iM = ix(/^(時程|mode)$/i, 0), iT = ix(/種類|type/i, 1), iN = ix(/^(名前|時限|name)$/i, 2), iS = ix(/開始|start/i, 3), iE = ix(/終了|end/i, 4), iB = ix(/学年|band|grade/i, 5), iD = ix(/曜日|day/i, 6), iP = ix(/パターン|時程名|pattern/i, 7);
+  const modes = {}, errs = []; let n = 0;
   const modeOf = s => { s = String(s || ""); return /短縮|short/i.test(s) ? "short" : /朝会|assembly/i.test(s) ? "assembly" : /通常|normal|^$/i.test(s) ? "normal" : null; };
+  const gradesOf = s => { s = String(s || "").replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248));
+    if(/高|upper/i.test(s)) return upperGrades(); if(/低|lower/i.test(s)) return ["1","2"];
+    const r = s.match(/([1-6])\s*[〜~～]\s*([1-6])/); if(r){ const o = []; for(let g = +r[1]; g <= +r[2]; g++) o.push(String(g)); return o; }
+    return [...new Set((s.match(/[1-6]/g) || []))].sort(); };
+  const daysOf = s => DAYKEYS.filter((d, i) => String(s || "").includes(DAYJP[i]));
   (hasHead ? rows.slice(1) : rows).forEach((r, li) => {
-    const m = modeOf(r[iM]); if(!m){ errs.push(`${li + (hasHead ? 2 : 1)}行目（時程名）`); return; }
-    const M = off[m] = off[m] || {label:MODEJP[m], dismiss:"", low:[], upper:[], blocks:[]};
+    const line = `${li + (hasHead ? 2 : 1)}行目`, m = modeOf(r[iM]); if(!m){ errs.push(`${line}（時程名）`); return; }
+    const gs = gradesOf(r[iB]), ds = daysOf(r[iD]), key = `${gs.join()}|${ds.join()}|${r[iP] || ""}`;
+    const md = modes[m] = modes[m] || {label:MODEJP[m], pats:[], keys:{}};
+    let P = md.keys[key]; if(!P){ P = md.keys[key] = {name:String(r[iP] || "").trim() || (gs.length ? gs.join("・") + "年" : "全学年") + (ds.length ? " " + ds.map(d => DAYJP[DAYKEYS.indexOf(d)]).join("・") + "曜" : ""), grades:gs, days:ds, periods:[], blocks:[], dismiss:""}; md.pats.push(P); }
     const ty = String(r[iT] || ""), st = normHM(r[iS]), en = normHM(r[iE]);
-    if(/下校/.test(ty)){ M.dismiss = st || en; n++; return; }
+    if(/下校/.test(ty)){ P.dismiss = st || en; n++; return; }
     if(/授業|時限|校時|class/i.test(ty) || (!ty && numOf(r[iN]))){
-      const p = numOf(r[iN]); if(!p || !st || !en){ errs.push(`${li + (hasHead ? 2 : 1)}行目`); return; }
-      (/高|upper/i.test(r[iB] || "") ? M.upper : M.low)[p - 1] = {start:st, end:en}; n++; return; }
-    if(!st || !en){ errs.push(`${li + (hasHead ? 2 : 1)}行目`); return; }
-    M.blocks.push({label:r[iN] || ty || "休み", start:st, end:en}); n++;
+      const p = numOf(r[iN]); if(!p || !st || !en){ errs.push(line); return; }
+      P.periods[p - 1] = {start:st, end:en}; n++; return; }
+    if(!st || !en){ errs.push(line); return; }
+    P.blocks.push({label:r[iN] || ty || "休み", start:st, end:en}); n++;
   });
-  Object.values(off).forEach(M => { for(let i = 0; i < M.low.length; i++) if(!M.low[i]) M.low[i] = null; for(let i = 0; i < M.upper.length; i++) if(!M.upper[i]) M.upper[i] = M.low[i] || null; if(!M.upper.length) M.upper = M.low.slice(); });
-  return {off, n, errs};
+  /* a group only needs the rows that differ: the rest comes from the same grade's all-week rows, then from the all-grade rows */
+  Object.values(modes).forEach(md => { delete md.keys;
+    const all = md.pats.find(P => !P.grades.length && !P.days.length), sorted = [...md.pats].sort((x, y) => (!!x.days.length - !!y.days.length) || (!!x.grades.length - !!y.grades.length));
+    sorted.forEach(P => { if(P === all) return;
+      const base = (P.days.length && P.grades.length && md.pats.find(Q => Q !== P && !Q.days.length && Q.grades.length && P.grades.every(g => Q.grades.includes(g)))) || all; if(!base) return;
+      const n = Math.max(P.periods.length, base.periods.length); for(let i = 0; i < n; i++) if(P.periods[i] === undefined && base.periods[i]) P.periods[i] = {...base.periods[i]};
+      if(!P.blocks.length) P.blocks = base.blocks.map(x => ({...x})); if(!P.dismiss) P.dismiss = base.dismiss; });
+    md.pats.forEach(P => { for(let i = 0; i < P.periods.length; i++) if(!P.periods[i]) P.periods[i] = null; }); });
+  return {modes, n, errs};
 }
 const csvCell = v => { v = String(v ?? ""); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
 function downloadCSV(name, rows){
@@ -6998,12 +7129,12 @@ function exportTT(){
   downloadCSV("時間割.csv", [["", ...DAYJP], ...Array.from({length:n}, (_, i) => [String(i + 1), ...DAYKEYS.map(dk => { const c = (g[dk] || [])[i] || {}; return c.subject ? c.subject + (c.cls ? " " + c.cls : "") : ""; })])]);
 }
 function exportTimes(){
-  const off = (ttEd && ttEd.off) || OFFICIAL, rows = [["時程","種類","名前","開始","終了","学年帯"]];
-  MODES.forEach(m => { const M = off[m]; if(!M) return; const L = M.label || MODEJP[m];
-    (M.low || []).forEach((t, i) => t && rows.push([L, "授業", String(i + 1), t.start, t.end, ""]));
-    (M.upper || []).forEach((t, i) => { const lo = (M.low || [])[i]; if(t && (!lo || lo.start !== t.start || lo.end !== t.end)) rows.push([L, "授業", String(i + 1), t.start, t.end, "高"]); });
-    (M.blocks || []).forEach(b => rows.push([L, "休み", b.label, b.start, b.end, ""]));
-    if(M.dismiss) rows.push([L, "下校", "", M.dismiss, "", ""]); });
+  const sch = (ttEd && ttEd.sch) || SCHED, rows = [["時程","種類","名前","開始","終了","学年","曜日","パターン"]];
+  MODES.forEach(m => { const md = sch.modes[m]; if(!md) return; const L = md.label || MODEJP[m];
+    (md.pats || []).forEach(P => { const g = (P.grades || []).join("・"), d = (P.days || []).map(x => DAYJP[DAYKEYS.indexOf(x)]).join("・"), nm = P.name || "";
+      (P.periods || []).forEach((t, i) => t && rows.push([L, "授業", String(i + 1), t.start, t.end, g, d, nm]));
+      (P.blocks || []).forEach(x => rows.push([L, "休み", x.label, x.start, x.end, g, d, nm]));
+      if(P.dismiss) rows.push([L, "下校", "", P.dismiss, "", g, d, nm]); }); });
   downloadCSV("授業時間.csv", rows);
 }
 function csvLoaded(kind, rows){
@@ -7021,8 +7152,8 @@ function csvLoaded(kind, rows){
   } else {
     const r = timesFromRows(rows);
     if(!r.n){ e.csv = {kind, result:`<p class="empty">授業時間として読み取れませんでした。${r.errs.slice(0, 3).join("、")}</p>`}; ttDraw(); return; }
-    Object.keys(r.off).forEach(m => { const M = r.off[m], cur = e.off[m] || {}; e.off[m] = {...cur, ...M, label:cur.label || M.label, dismiss:M.dismiss || cur.dismiss || "", blocks:M.blocks.length ? M.blocks : (cur.blocks || [])}; });
-    e.csv = null; e.tab = "times"; e.mode = Object.keys(r.off)[0] || "normal"; e.dirty = true; ttDraw();
+    Object.keys(r.modes).forEach(m => { const cur = e.sch.modes[m] || {}; e.sch.modes[m] = {label:cur.label || r.modes[m].label, pats:r.modes[m].pats}; });
+    e.csv = null; e.tab = "times"; e.mode = Object.keys(r.modes)[0] || "normal"; e.pi = 0; e.dirty = true; ttDraw();
     toast(`${r.n}件読み込みました。確認して保存してください${r.errs.length ? `（読めない行 ${r.errs.length}）` : ""}`);
   }
 }
@@ -7037,7 +7168,7 @@ if(NATIVE) document.documentElement.classList.add("native");
 function buildSnapshot(){
   const t = todayS(), days = [];
   for(let i = 0; i < 8; i++){
-    const d = addDays(t, i), wk = isWeekday(d), M = OFFICIAL[dayMode(d)] || OFFICIAL.normal;
+    const d = addDays(t, i), wk = isWeekday(d), M = OFF(d);
     const items = (dayItems(d) || []).map(x => x.type === "period"
       ? {s:x.start, e:x.end, n:x.n, t:x.cancelled ? "なし" : (cellKind(x.cell) === "free" ? "空き" : x.cell.subject || ""), sub:x.cancelled ? cellText(x.base) : (x.cell.cls || ""), k:x.cancelled ? "cancel" : cellKind(x.cell), c:!!x.changed}
       : {s:x.start, e:x.end, n:0, t:x.label || "", sub:x.kind || "", k:x.type === "block" ? "block" : x.type, c:x.type === "extra"});
@@ -7592,7 +7723,7 @@ function schoolHandoffPane(){
     <div class="btns"><a class="btn primary" href="${esc(link)}">アプリで接続する</a><button class="btn" data-act="close">このままでよい</button></div>`);
 }
 setTimeout(schoolHandoffPane, 900);
-if(location.port === "8765") window.__fdT = {localParse, get S(){ return S; }, get evDups(){ return evDups; }, concierge, dayMode, eventForm, closePane, wxfx, wxmini, pomo, cdown, swatch, storagePane, glanceCalc, get pdfv(){ return pdfv; }, openDoc, savePhotos, get photoList(){ return photoList; }, autoSlot, get phv(){ return phv; }};
+if(location.port === "8765") window.__fdT = {localParse, get S(){ return S; }, get evDups(){ return evDups; }, concierge, dayMode, eventForm, closePane, wxfx, wxmini, pomo, cdown, swatch, storagePane, glanceCalc, get pdfv(){ return pdfv; }, openDoc, savePhotos, get photoList(){ return photoList; }, autoSlot, get phv(){ return phv; }, OFF, patFor, patIdx, applySchool, schoolPreset2026, dayItems, ttSetupPane, periodsForm, gradeOf, clsPayload, clsDayItems, timesFromRows, parseCSV, get SCHED(){ return SCHED; }, get OFFICIAL(){ return OFFICIAL; }, get ttEd(){ return ttEd; }};
 })();
 </script>
 </body>
