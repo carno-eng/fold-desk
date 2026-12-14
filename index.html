@@ -2441,11 +2441,9 @@ function schedFromLegacy(off, ug){
     modes[m] = {label:M.label || SMODE_JP[m], pats}; });
   return {v:2, myGrade:"", modes};
 }
-/* the school's 2026年度 schedule is the starting point; an older saved schedule is kept only if it was changed by hand */
+/* the school's 2026年度 schedule is the starting point until a schedule is saved in this (grade/weekday) form */
 const SCHED_DEFAULT = () => ({v:2, myGrade:"", modes:schoolPreset2026()});
 let SCHED = SCHED_DEFAULT();
-const offKey = off => JSON.stringify(["normal","short","assembly"].map(m => { const M = (off || {})[m] || {}, t = x => x ? [x.start, x.end] : null;
-  return [M.dismiss || "", (M.low || []).map(t), (M.upper || []).map(t), (M.blocks || []).map(b => [b.label, b.start, b.end])]; }));
 function patIdx(sch, mode, g, dk){
   const md = sch.modes[mode] || sch.modes.normal, L = (md && md.pats) || []; g = String(g || "");
   let best = -1, bs = -1;
@@ -2478,7 +2476,6 @@ let OFFICIAL = null, SCHOOL = null;
 function applySchool(c){
   SCHOOL = c || null;
   SCHED = c && c.sched && c.sched.v === 2 && c.sched.modes && c.sched.modes.normal ? c.sched
-    : c && c.official && c.official.normal && offKey(c.official) !== offKey(OFFICIAL_DEFAULT) ? schedFromLegacy(c.official, Array.isArray(c.upperGrades) ? c.upperGrades : null)
     : SCHED_DEFAULT();
   OFFICIAL = buildOfficial();
   AREAS = c && Array.isArray(c.areas) && c.areas.length ? c.areas : AREAS_DEFAULT;
@@ -3480,6 +3477,11 @@ const srcLink = x => x.url && MAILURL.test(x.url) ? `<a class="chip" href="${esc
 
 /* ---------- day card (today + any date, with edit mode) ---------- */
 const XKINDS = ["会議","補教","行事","来客","放課後","その他"];
+/* 「（4年の時程）」 when a class of another grade follows a different schedule that day */
+function otherGradeNote(cell, dateS, mode){
+  const g = gradeOf(cell), dk = DAYKEYS[parse(dateS).getDay() - 1]; if(!dk || mode === "off" || g === myGrade()) return "";
+  return patFor(mode, g, dk) !== patFor(mode, myGrade(), dk) ? `（${g}年の時程）` : "";
+}
 function dayCard(dateS){
   const t = todayS(), isT = dateS === t, items = dayItems(dateS) || [], st = isT ? currentState() : {};
   const mode = dayMode(dateS), M = OFF(dateS, mode), ov = getOv(dateS), wk = isWeekday(dateS);
@@ -3506,7 +3508,7 @@ function dayCard(dateS){
     const nowFree = ahead && mins(x.start) <= nowMin();
     const sug = !ui.edit && k === "free" && !x.cancelled && (freeTasks.length || nowFree) && ahead ? `<div class="suggest">${nowFree ? `<button class="chip" data-act="pomo">${ico("timer")} 集中タイマー</button>` : ""}${freeTasks.map(y => `<button class="chip accent" data-open-task="${y.id}">${esc(y.title)}</button>`).join("")}</div>` : "";
     const prog = !ui.edit && !x.cancelled && k !== "free" && x.cell.kind !== "meeting" && !NOPROG.test(x.cell.subject||'') ? (() => { const sb = x.cell.subject, lp = lastProg(sb, x.cell.cls); const po = prepOpen(lp); return `<div class="suggest"><button class="chip ${behind(sb, x.cell.cls)>0?'warn':lp?'accent':''}" data-progress="${esc(pkey(sb, x.cell.cls))}">${lp ? '前回 '+esc(progLabel(lp)) : '進度を記録'}</button>${po.length ? `<button class="chip warn" data-prep-day="${dateS}">準備 ${po.length}</button>` : (lp && (lp.prep||[]).length ? `<span class="chip muted">準備OK</span>` : '')}</div>`; })() : '';
-    const name = x.cancelled ? `<span class="chip warn mini">なし</span><s>${esc(cellText(x.base))}</s>` : `${k==='free' ? '空きコマ' : esc(x.cell.subject)}${x.cell.cls ? `<small>${esc(x.cell.cls)}${bandOf(x.cell)==='upper'?'（高学年の時程）':''}</small>` : ''}`;
+    const name = x.cancelled ? `<span class="chip warn mini">なし</span><s>${esc(cellText(x.base))}</s>` : `${k==='free' ? '空きコマ' : esc(x.cell.subject)}${x.cell.cls ? `<small>${esc(x.cell.cls)}${otherGradeNote(x.cell, dateS, mode)}</small>` : ''}`;
     const badge = x.changed && !x.cancelled ? `<span class="chip warn mini">変更</span>` : '';
     const right = ui.edit ? `<button class="chip" data-ov-cell="${dateS}:${x.n-1}">変更</button>` : `<span class="tm">${x.start}<br>${x.end}</span>`;
     const past = isT && !ui.edit && !isNow && !ahead;
