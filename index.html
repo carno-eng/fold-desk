@@ -2144,7 +2144,7 @@ async function del(col, id){
 async function setDayMode(mode, date){
   const t = date || todayS(), next = {};
   Object.keys(S.days || {}).forEach(k => { if(k >= addDays(todayS(), -60)) next[k] = S.days[k]; });
-  if(mode === "normal" && !holidayOf(t) && !autoModeOf(t)) delete next[t]; else next[t] = mode;
+  if(mode === "normal" && !holidayOf(t) && !autoModeOf(t) && activeSet() !== "short") delete next[t]; else next[t] = mode;
   const msg = `${t === todayS() ? "今日" : md(t)}は${mode === "off" ? "授業なし（休み）" : OFFICIAL[mode].label + "時程"}にしました`;
   if(db){ try { await db.doc("config/days").set(next); toast(msg); } catch(e){ toast("保存できませんでした"); } }
   else { S.days = next; saveLocal(); schedule(); toast(msg); }
@@ -2168,7 +2168,7 @@ const VIEWS = [
   {k:"events", l:"予定", i:"events"}, {k:"docs", l:"資料", i:"docs"}, {k:"timer", l:"タイマー", i:"timer"}, {k:"memo", l:"メモ", i:"memo"}, {k:"people", l:"人", i:"people"}
 ];
 let view = "today";
-const ui = { ttSet:"me", day:null, week:0, edit:false, taskFilter:"open", peopleQ:"", peopleTie:"", calMonth:null, calSel:null, pane:null };
+const ui = { ttSet:ls.get("fd-tt-active", "me"), day:null, week:0, edit:false, taskFilter:"open", peopleQ:"", peopleTie:"", calMonth:null, calSel:null, pane:null };
 
 let modeW = 0, modeH = 0;
 function setMode(){
@@ -2193,12 +2193,11 @@ addEventListener("resize", () => { setMode(); if(navBuilt) renderNav(); });
     if(sx < 24 && dx > 60 && dy < 60 && !document.body.classList.contains("rail-peek")){ document.body.classList.add("rail-peek"); buzz(6); }
     else if(document.body.classList.contains("rail-peek") && dx < -60 && dy < 60) document.body.classList.remove("rail-peek"); sx = -1; }, {passive:true}); })();
 
-function readHash(){ const k = location.hash.slice(1); if(VIEWS.some(v => v.k === k)){ if(k !== view){ ui.todayFace = "main"; if(view === "timetable") ui.ttSet = "me"; } view = k; } }
+function readHash(){ const k = location.hash.slice(1); if(VIEWS.some(v => v.k === k)){ if(k !== view){ ui.todayFace = "main"; } view = k; } }
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
 addEventListener("hashchange", () => {
   const prev = view, k = location.hash.slice(1), next = VIEWS.some(v => v.k === k) ? k : prev;
   if(next !== "today") ui.todayFace = "main";
-  if(prev === "timetable" && next !== prev) ui.ttSet = "me";
   const i0 = VIEWS.findIndex(v => v.k === prev), i1 = VIEWS.findIndex(v => v.k === next);
   if(next !== prev && paired() && !document.hidden){
     const v = $("#view"); view = next; cancelAnimationFrame(rafId); rafId = 0; skyPauseUntil = performance.now() + 380;
@@ -2502,7 +2501,16 @@ function autoModeOf(s){
   }
   return null;
 }
-const dayMode = (s = todayS()) => (S.days && S.days[s]) || (holidayOf(s) ? "off" : ((autoModeOf(s) || {}).mode || "normal"));
+/* the timetable last chosen on the 時間割 tab (個人・クラス・もう1つ・短縮) is the one 今日, notifications and widgets use */
+const activeSet = () => { const k = ui.ttSet, p = S.prefs || {}; return k === "class" || (k === "extra" && p.ttExtra) || (k === "short" && p.ttShort) ? k : "me"; };
+let srcCache = null;
+function srcGrid(){
+  const k = activeSet(); if(k === "me") return tt().grid || {};
+  const G = ttAltGrid(k); if(srcCache && srcCache.k === k && srcCache.G === G) return srcCache.out;
+  const out = {}; DAYKEYS.forEach(dk => { out[dk] = (G[dk] || []).map(x => k === "class" ? (x ? {subject:String(x), cls:"", kind:"class"} : {}) : splitCell(x)); });
+  srcCache = {k, G, out}; return out;
+}
+const dayMode = (s = todayS()) => (S.days && S.days[s]) || (holidayOf(s) ? "off" : activeSet() === "short" ? "short" : ((autoModeOf(s) || {}).mode || "normal"));
 const isWeekday = s => { const w = parse(s).getDay(); return w >= 1 && w <= 5; };
 const getOv = s => S.overrides.find(o => o.id === s) || null;
 const plusMin = (t, m) => { const x = mins(t) + m; return `${pad(Math.floor(x/60) % 24)}:${pad(x % 60)}`; };
@@ -2511,7 +2519,7 @@ function dayItems(dateS){
   const wd = parse(dateS).getDay(), weekday = wd >= 1 && wd <= 5;
   const M = OFF(dateS), ov = getOv(dateS) || {}, items = [];
   if(weekday){
-    const row = tt().grid[DAYKEYS[wd-1]] || [];
+    const row = srcGrid()[DAYKEYS[wd-1]] || [];
     for(let i = 0, np = NP(); i < np; i++){
       const o = ov.cells && ov.cells[i], base = row[i] || {};
       const cell = o && !o.cancel ? o : base;
@@ -3490,7 +3498,7 @@ function dayCard(dateS){
   const mode = dayMode(dateS), M = OFF(dateS, mode), ov = getOv(dateS), wk = isWeekday(dateS);
   const dis = wk ? mins(M.dismiss) : 0;
   const freeTasks = isT ? openTasks().slice(0,2) : [];
-  const title = isT ? "今日の日程" : `${md(dateS)}の日程`;
+  const title = (isT ? "今日の日程" : `${md(dateS)}の日程`) + (activeSet() !== "me" ? `（${ttAltName(activeSet()).replace(/^「|」の時間割$|の時間割$/g, "")}）` : "");
   const head = `<h3>${esc(title)}<span class="daynav"><button class="icon-btn sm" data-daynav="-1" aria-label="前の日">${ico("left")}</button>${isT ? '' : '<button class="chip" data-daynav="0">今日</button>'}<button class="icon-btn sm" data-daynav="1" aria-label="次の日">${ico("right")}</button></span>
     <button class="chip ${ui.edit ? 'on' : ''}" data-edit-toggle aria-pressed="${ui.edit}">${ui.edit ? '完了' : '編集'}</button></h3>`;
   const editTop = ui.edit ? `<div class="editbar">${wk ? `<div class="seg mini" role="group" aria-label="この日の時程">${DAY_MODES.map(k => `<button type="button" data-daymode="${k}" data-date="${dateS}" aria-pressed="${mode===k}">${OFFICIAL[k].label}</button>`).join("")}</div>` : ''}
@@ -3639,33 +3647,38 @@ function vToday(){
 /* ================= TIMETABLE ================= */
 function ttSwitch(){
   const ex = (S.prefs || {}).ttExtra, cur = ui.ttSet || "me";
-  return `<div class="seg tt-sets" role="group" aria-label="表示する時間割">${[["me", "個人"], ["class", "クラス"], ["extra", ex ? ex.name : "＋ もう1つ"]].map(([k, l]) => `<button type="button" data-ttset="${k}" aria-pressed="${cur === k}">${esc(l)}</button>`).join("")}</div>`;
+  return `<div class="seg tt-sets" role="group" aria-label="表示する時間割">${[["me", "個人"], ["class", "クラス"], ["extra", ex ? ex.name : "＋ もう1つ"], ["short", (S.prefs || {}).ttShort ? "短縮" : "＋ 短縮"]].map(([k, l]) => `<button type="button" data-ttset="${k}" aria-pressed="${cur === k}">${esc(l)}</button>`).join("")}</div>`;
 }
-const ttAltGrid = k => k === "class" ? clsDefaults().grid : (((S.prefs || {}).ttExtra || {}).grid || {});
-const ttAltName = k => k === "class" ? "クラスの時間割" : (((S.prefs || {}).ttExtra || {}).name || "時間割");
+const ttAltGrid = k => k === "class" ? clsDefaults().grid : k === "short" ? (((S.prefs || {}).ttShort || {}).grid || {}) : (((S.prefs || {}).ttExtra || {}).grid || {});
+const ttAltName = k => k === "me" ? "個人の時間割" : k === "class" ? "クラスの時間割" : k === "short" ? "短縮の時間割" : `「${((S.prefs || {}).ttExtra || {}).name || "もう1つ"}」の時間割`;
+const shortRows = () => Math.max(1, ...((SCHED.modes.short || {}).pats || []).map(P => (P.periods || []).length));
 function vTTAlt(k){
-  const ex = (S.prefs || {}).ttExtra, t = todayS(), st = currentState(), N = OFFICIAL.normal.low, ds = weekDates(ui.week);
+  const ex = (S.prefs || {}).ttExtra, t = todayS(), st = currentState(), isS = k === "short", N = isS ? OFFICIAL.short.low : OFFICIAL.normal.low, ds = weekDates(ui.week);
   const nav = `<span class="daynav"><button class="icon-btn" data-week="-1" aria-label="前の週">${ico("left")}</button><button class="chip" data-week="0" aria-pressed="${ui.week===0}">今週</button><button class="icon-btn" data-week="1" aria-label="次の週">${ico("right")}</button></span>`;
+  if(isS && !(S.prefs || {}).ttShort) return `<div class="page-h"><h1>時間割</h1></div>${ttSwitch()}
+    <div class="card tt-new"><h3>短縮の日の時間割</h3>
+      <p class="hint" style="margin:0 0 12px">短縮の日だけ教科の並びが変わるときに入れておきます。このボタンを選んでいるあいだは、「今日」・通知・ウィジェットが、この時間割と短縮時程で出ます。</p>
+      <div class="btns"><button class="btn primary" data-alt-new="short-me">個人の時間割からコピー</button><button class="btn" data-alt-new="short-empty">${ico("plus")} 空から作る</button></div></div>`;
   if(k === "extra" && !ex) return `<div class="page-h"><h1>時間割</h1></div>${ttSwitch()}
     <div class="card tt-new"><h3>見たい時間割を、もう1つ</h3>
       <p class="hint" style="margin:0 0 12px">他学年のクラス、専科の先生の時間割、後期の時間割など、よく見るものを1つ入れておけます。ボタンで切りかえるだけで、あなたの時間割は変わりません。</p>
       <div class="field"><label>名前（ボタンに出ます）</label><input class="input" data-alt-newname maxlength="8" placeholder="例：4-2"></div>
       <div class="btns"><button class="btn primary" data-alt-new="empty">${ico("plus")} 空から作る</button><button class="btn" data-alt-new="class">クラスの時間割から</button><button class="btn" data-alt-new="me">個人の時間割から</button></div></div>`;
-  const G = ttAltGrid(k), n = Math.max(k === "class" ? Math.max(1, OFFICIAL.normal.low.length) : NP(), ...DAYKEYS.map(dk => (G[dk] || []).length));
+  const G = ttAltGrid(k), n = Math.max(k === "class" ? Math.max(1, OFFICIAL.normal.low.length) : isS ? shortRows() : NP(), ...DAYKEYS.map(dk => (G[dk] || []).length));
   const mine = {}; DAYKEYS.forEach(dk => { mine[dk] = (tt().grid[dk] || []).map(x => x && x.subject && !x.cls && x.kind !== "meeting" ? x.subject : ""); });
-  const head = `<tr><th></th>${ds.map((s, i) => { const m = dayMode(s); return `<th class="${s===t?'today':''}">${["月","火","水","木","金"][i]}<small class="num">${md(s).replace(/\(.\)/,'')}</small>${m!=="normal"?`<span class="chip mini ${m==='short'?'warn':''}">${OFFICIAL[m].label}</span>`:''}</th>`; }).join("")}</tr>`;
+  const head = `<tr><th></th>${ds.map((s, i) => { const m = dayMode(s); return `<th class="${s===t?'today':''}">${["月","火","水","木","金"][i]}<small class="num">${md(s).replace(/\(.\)/,'')}</small>${m!=="normal" && !isS?`<span class="chip mini ${m==='short'?'warn':''}">${OFFICIAL[m].label}</span>`:''}</th>`; }).join("")}</tr>`;
   const rows = Array.from({length:n}, (_, i) => i).map(pi => `<tr><td class="pn"><b>${pi+1}</b><small>${((N[pi] || {}).start) || ""}</small></td>${DAYKEYS.map((dk, di) => {
       const sd = ds[di], sub = (G[dk] || [])[pi] || "", kd = !sub ? "free" : JOHO.test(sub) ? "joho" : "class", isToday = sd === t;
-      const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1, off = !(OFF(sd).low || [])[pi];
+      const isNow = isToday && st.cur && st.cur.type === "period" && st.cur.n === pi+1, off = isS ? !OFF(sd, "short").forGrade(gradeOf(splitCell(sub)))[pi] : !(OFF(sd).low || [])[pi];
       const me = k === "class" && sub && mine[dk][pi] === sub;
       return `<td><button class="cell ${kd} ${isToday?'todaycol':''} ${isNow?'now':''} ${off?'off':''}" data-acell="${dk}:${pi}" aria-label="${["月","火","水","木","金"][di]}曜 ${pi+1}時間目 ${esc(sub || "空き")}"><b>${esc(sub)}</b>${me ? `<small>自分</small>` : ""}</button></td>`; }).join("")}</tr>`).join("");
   const empty = DAYKEYS.every(dk => !(G[dk] || []).some(Boolean));
-  return `<div class="page-h"><h1>時間割</h1>${nav}${k === "class" ? `<button class="pill-btn" data-act="classroom">${ico("tv")}教室モニター</button>` : `<button class="pill-btn" data-alt-edit="name">名前・消す</button>`}<button class="pill-btn accent" data-alt-edit>${ico("tt")}まとめて直す</button></div>
+  return `<div class="page-h"><h1>時間割</h1>${nav}${k === "class" ? `<button class="pill-btn" data-act="classroom">${ico("tv")}教室モニター</button>` : `<button class="pill-btn" data-alt-edit="name">${isS ? "消す" : "名前・消す"}</button>`}<button class="pill-btn accent" data-alt-edit>${ico("tt")}まとめて直す</button></div>
     ${ttSwitch()}
-    <p class="hint tt-althint">${k === "class" ? `クラスの子どもたちの時間割です。<b>教室のモニターには、この時間割が出ます。</b>「自分」はあなたが受け持つ授業。ほかの先生の授業（専科など）も入れておきましょう。` : `「${esc(ex.name)}」の時間割です。あなたの「今日」や通知には使われません。`}</p>
+    <p class="hint tt-althint">${k === "class" ? `クラスの子どもたちの時間割です。<b>教室のモニターには、この時間割が出ます。</b>「自分」はあなたが受け持つ授業。ほかの先生の授業（専科など）も入れておきましょう。` : isS ? `短縮の日の時間割です。他学年の授業は「情報探究 4-2」のように入れると、その学年の短縮時程になります。` : `「${esc(ex.name)}」の時間割です。`} <b>このボタンを選んでいるあいだは、「今日」・通知・ウィジェットにもこの時間割が出ます${isS ? "（時程は短縮）" : ""}。</b></p>
     ${empty ? `<div class="card tip" style="margin-bottom:14px"><span class="ic">${ico("tt")}</span><span class="main"><b>まだ空っぽです</b><small>コマをタップするか「まとめて直す」から入れられます</small></span><button class="pill-btn accent" data-alt-edit>入れる</button></div>` : ""}
     <div class="tt-wrap"><table class="tt">${head}${rows}</table></div>
-    <p class="empty" style="margin-top:6px">コマをタップすると、その曜日をまとめて直せます。時程（通常・短縮など）は、あなたの時間割と同じものを使います。</p>`;
+    <p class="empty" style="margin-top:6px">コマをタップすると、その曜日をまとめて直せます。${isS ? "" : "時程（通常・短縮など）は、あなたの時間割と同じものを使います。"}</p>`;
 }
 function vTT(){
   if(ui.ttSet && ui.ttSet !== "me") return vTTAlt(ui.ttSet);
@@ -3875,7 +3888,8 @@ const MB = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1e6 ? (n / 1e6).t
 /* ================= 更新履歴 (newest at the top) ================= */
 const CHANGELOG = [
  {day:"12月14日", sub:"月曜日・学年と曜日の日", list:[
-  {v:"アプリ内", t:"朝", big:1, newest:1, h:"時程を、学年と曜日ごとに", lead:"4年の水曜は5時間目が12:55から、が自動で。", it:[["n","はじめから「2026年度 学校の時程」。通常・短縮・朝会が、1・2年／3年／4年／5・6年、水曜日の時程まで入っている（「授業時間」のひな形からいつでも戻せる）"],["n","時程ごとに「使う学年」「使う曜日」を選べる。学年×曜日の表で、どれが使われるかひと目でわかる"],["n","時間割でクラスに「4-2」と入れたコマは、その学年・その曜日の時刻になる。自分のクラスにない6時間目も、時間割に行がある"],["i","教室モニターも曜日ごとの時程で動く。時程表とCSVも学年・曜日つきに"]]}]},
+  {v:"アプリ内", t:"昼", newest:1, h:"選んだ時間割が「今日」に", it:[["n","時間割に「短縮」。短縮の日だけの時間割を入れておける"],["n","時間割で最後に選んだもの（個人・クラス・もう1つ・短縮）が、「今日」・通知・ウィジェットに出る。短縮を選ぶと時程も短縮に"]]},
+  {v:"アプリ内", t:"朝", big:1, h:"時程を、学年と曜日ごとに", lead:"4年の水曜は5時間目が12:55から、が自動で。", it:[["n","はじめから「2026年度 学校の時程」。通常・短縮・朝会が、1・2年／3年／4年／5・6年、水曜日の時程まで入っている（「授業時間」のひな形からいつでも戻せる）"],["n","時程ごとに「使う学年」「使う曜日」を選べる。学年×曜日の表で、どれが使われるかひと目でわかる"],["n","時間割でクラスに「4-2」と入れたコマは、その学年・その曜日の時刻になる。自分のクラスにない6時間目も、時間割に行がある"],["i","教室モニターも曜日ごとの時程で動く。時程表とCSVも学年・曜日つきに"]]}]},
  {day:"11月7日", sub:"土曜日・QRでつながる日", list:[
   {v:"アプリ内", t:"朝", big:1, h:"QRコードで教室の大画面", lead:"教室の機械のカメラで読むだけ。", it:[["n","教室用リンクを作ると、QRコードが出る。タップすると画面いっぱいに大きくなる。リンクのコピー・送る・ラズパイ用のコマンドも同じ画面に"],["n","教室の画面に「先生からのメッセージ」の枠。スマホから送ると1分ほどで出る。ないときは「いまは ありません」"],["i","残り時間は、どの時間でも「○分」とバーで出る"]]}]},
  {day:"11月6日", sub:"金曜日・教室とつながる日", list:[
@@ -6274,7 +6288,8 @@ document.addEventListener("click", async (ev) => {
   if(d.demo){ demoAct(d.demo); return; }
   if(d.face){ rollFace(d.face); return; }
   if(d.act === "classroom"){ classPane(); return; }
-  if(d.ttset){ if(ui.ttSet !== d.ttset){ ui.ttSet = d.ttset; schedule(); } return; }
+  if(d.ttset){ if(ui.ttSet !== d.ttset){ ui.ttSet = d.ttset; ls.set("fd-tt-active", d.ttset); lastView = null; schedule();
+      if(activeSet() === d.ttset) toast(d.ttset === "me" ? "「今日」と通知は、個人の時間割にもどしました" : `「今日」と通知にも、${ttAltName(d.ttset)}を出します`); } return; }
   if(d.acell){ const [dk, pi] = d.acell.split(":"); altPane(ui.ttSet, dk, +pi); return; }
   if(d.altEdit !== undefined){ altPane(ui.ttSet, null, undefined, d.altEdit === "name"); return; }
   if(d.altNew){ altNew(d.altNew); return; }
@@ -6846,7 +6861,7 @@ const DAYJP = ["月","火","水","木","金"];
 const MODEJP = {normal:"通常", short:"短縮", assembly:"朝会"};
 const upperGrades = () => { const u = SCHOOL && SCHOOL.upperGrades; return Array.isArray(u) ? u.map(String) : ["3","4","5","6"]; };
 const PMAX = () => Math.max(0, ...Object.values(SCHED.modes || {}).flatMap(md => (md.pats || []).map(P => (P.periods || []).length)));
-const NP = () => Math.max(1, PMAX(), (OFFICIAL.normal && OFFICIAL.normal.low || []).length, ...DAYKEYS.map(dk => (tt().grid[dk] || []).length));
+const NP = () => Math.max(1, PMAX(), (OFFICIAL.normal && OFFICIAL.normal.low || []).length, ...DAYKEYS.map(dk => Math.max((tt().grid[dk] || []).length, (srcGrid()[dk] || []).length)));
 /* a row's start time: my grade's, else the first grade that has that period */
 const rowStart = pi => ((OFFICIAL.normal.low[pi] || ((SCHED.modes.normal || {}).pats || []).map(P => (P.periods || [])[pi]).find(Boolean) || {}).start) || "";
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -6911,16 +6926,16 @@ function altPane(k, dk, pi, nameMode){
 }
 function altDraw(){
   const e = altEd; if(!e) return;
-  const n = Math.max(NP(), ...DAYKEYS.map(d => (e.grid[d] || []).length)), N = OFFICIAL.normal.low, row = e.grid[e.dk] || [];
+  const isS = e.k === "short", n = Math.max(isS ? shortRows() : NP(), ...DAYKEYS.map(d => (e.grid[d] || []).length)), N = isS ? OFFICIAL.short.low : OFFICIAL.normal.low, row = e.grid[e.dk] || [];
   const subs = [...new Set(["国語","算数","生活","音楽","図画工作","体育","道徳","学級活動","特別活動","英語","情報探究","総合", ...DAYKEYS.flatMap(d => (tt().grid[d] || []).map(c => c && c.subject).filter(Boolean)), ...DAYKEYS.flatMap(d => (e.grid[d] || []).filter(Boolean))])];
-  openPane(`${paneHead(e.k === "class" ? "クラスの時間割" : `「${esc(e.name || "もう1つ")}」の時間割`)}
+  openPane(`${paneHead(e.k === "class" ? "クラスの時間割" : isS ? "短縮の時間割" : `「${esc(e.name || "もう1つ")}」の時間割`)}
     ${e.k === "extra" ? `<div class="field"><label>名前（ボタンに出ます）</label><input class="input" data-alt-name maxlength="8" value="${esc(e.name)}"></div>` : ""}
     <div class="seg mini" role="group" aria-label="曜日" style="margin-bottom:12px;display:flex">${DAYKEYS.map((d, i) => `<button type="button" data-alt-day="${d}" aria-pressed="${e.dk === d}" style="flex:1">${["月","火","水","木","金"][i]}</button>`).join("")}</div>
     <datalist id="altsubs">${subs.map(x => `<option value="${esc(x)}">`).join("")}</datalist>
-    ${Array.from({length:n}, (_, i) => `<div class="ttrow"><span class="pno num">${i+1}</span><input class="input" list="altsubs" placeholder="空き" value="${esc(row[i] || "")}" data-alt-i="${i}" aria-label="${i+1}時間目" maxlength="12"><small class="hint num" style="min-width:44px;text-align:right">${((N[i] || {}).start) || ""}</small></div>`).join("")}
+    ${Array.from({length:n}, (_, i) => `<div class="ttrow"><span class="pno num">${i+1}</span><input class="input" list="altsubs" placeholder="空き" value="${esc(row[i] || "")}" data-alt-i="${i}" aria-label="${i+1}時間目" maxlength="16"><small class="hint num" style="min-width:44px;text-align:right">${((N[i] || {}).start) || ""}</small></div>`).join("")}
     <div class="editfoot"><button type="button" class="pill-btn" data-alt-copyday>この曜日を全曜日にコピー</button></div>
-    <p class="hint">${e.k === "class" ? "保存すると、教室のモニターにも送られます（「いつも同じリンク」を使っているとき、1分ほどで変わります）。" : "あなたの「今日」や通知には使われません。"}</p>
-    <div class="btns"><button class="btn primary" data-alt-save>${ico("check")} 保存</button>${e.k === "extra" ? `<button class="btn danger" data-alt-del>この時間割を消す</button>` : ""}</div>`);
+    <p class="hint">${e.k === "class" ? "保存すると、教室のモニターにも送られます（「いつも同じリンク」を使っているとき、1分ほどで変わります）。" : "他学年の授業は「情報探究 4-2」のように、教科のあとにクラスを入れます。"}</p>
+    <div class="btns"><button class="btn primary" data-alt-save>${ico("check")} 保存</button>${e.k !== "class" ? `<button class="btn danger" data-alt-del>この時間割を消す</button>` : ""}</div>`);
   setTimeout(() => { const f = e.nameMode ? document.querySelector("[data-alt-name]") : e.focus !== undefined ? document.querySelector(`[data-alt-i="${e.focus}"]`) : null; if(f) f.focus(); e.focus = undefined; e.nameMode = false; }, 280);
 }
 document.addEventListener("input", ev => { const t = ev.target; if(!altEd || !t.matches) return;
@@ -6931,17 +6946,21 @@ async function altAct(d){
   if(d.altDay){ altEd.dk = d.altDay; altDraw(); return; }
   if(d.altCopyday !== undefined){ const r = (e.grid[e.dk] || []).slice(); DAYKEYS.forEach(x => { e.grid[x] = r.slice(); }); toast("全曜日にコピーしました（保存すると決まります）"); return; }
   if(d.altSave !== undefined){
-    const grid = {}; DAYKEYS.forEach(x => { grid[x] = (e.grid[x] || []).map(v => String(v || "").trim().slice(0, 12)); while(grid[x].length && !grid[x][grid[x].length - 1]) grid[x].pop(); });
+    const grid = {}; DAYKEYS.forEach(x => { grid[x] = (e.grid[x] || []).map(v => String(v || "").trim().slice(0, 16)); while(grid[x].length && !grid[x][grid[x].length - 1]) grid[x].pop(); });
     if(e.k === "class"){ await putPrefs({classroom:{...clsPr(), grid}}); clsPublish(true).catch(() => {}); toast(clsPr().live ? "保存しました。教室の画面にも送りました" : "クラスの時間割を保存しました"); }
+    else if(e.k === "short"){ await putPrefs({ttShort:{grid}}); toast("短縮の時間割を保存しました"); }
     else { const name = String(e.name || "").trim().slice(0, 8) || "もう1つ"; await putPrefs({ttExtra:{name, grid}}); toast(`「${name}」を保存しました`); }
     altEd = null; closePane(); schedule(); return; }
-  if(d.altDel !== undefined){ if(!confirm(`「${(S.prefs.ttExtra || {}).name || "もう1つ"}」の時間割を消しますか？`)) return; await putPrefs({ttExtra:null}); altEd = null; ui.ttSet = "me"; closePane(); schedule(); toast("消しました"); return; }
+  if(d.altDel !== undefined){ const isS = e.k === "short"; if(!confirm(`${isS ? "短縮の時間割" : `「${(S.prefs.ttExtra || {}).name || "もう1つ"}」の時間割`}を消しますか？`)) return;
+    await putPrefs(isS ? {ttShort:null} : {ttExtra:null}); altEd = null; ui.ttSet = "me"; ls.set("fd-tt-active", "me"); closePane(); schedule(); toast("消しました。「今日」は個人の時間割にもどしました"); return; }
 }
 async function altNew(from){
+  if(/^short-/.test(from)){ const grid = {}; DAYKEYS.forEach(dk => { grid[dk] = from === "short-me" ? (tt().grid[dk] || []).map(c => c && c.subject ? c.subject + (c.cls ? " " + c.cls : "") : "") : []; });
+    await putPrefs({ttShort:{grid}}); ui.ttSet = "short"; ls.set("fd-tt-active", "short"); schedule(); setTimeout(() => altPane("short"), 250); return; }
   const inp = document.querySelector("[data-alt-newname]"), name = String(inp && inp.value || "").trim().slice(0, 8);
   if(!name){ toast("名前を入れてください（例：4-2）"); if(inp) inp.focus(); return; }
   const grid = {}; DAYKEYS.forEach(dk => { grid[dk] = from === "class" ? (clsDefaults().grid[dk] || []).slice() : from === "me" ? (tt().grid[dk] || []).map(c => c && c.subject ? c.subject : "") : []; });
-  await putPrefs({ttExtra:{name, grid}}); ui.ttSet = "extra"; schedule();
+  await putPrefs({ttExtra:{name, grid}}); ui.ttSet = "extra"; ls.set("fd-tt-active", "extra"); schedule();
   setTimeout(() => altPane("extra"), 250);
 }
 function ttDraw(){
